@@ -100,9 +100,12 @@ def build_report(student_name, student_id, key, rows, cats, total, out_of, file_
     n_ok = sum(r["Result"] == "Correct" for r in rows)
     n_bad = sum(r["Result"] == "Wrong" for r in rows)
     n_unx = sum(r["Result"] == "Unexpected entry" for r in rows)
-    n_keyed = len(rows) - n_unx
+    n_xtra = sum(r["Result"] == "Extra form" for r in rows)
+    n_keyed = len(rows) - n_unx - n_xtra
     big = ParagraphStyle("big", parent=BODY, fontName=FONT_BOLD, fontSize=22, leading=26, textColor=NAVY)
     extra = f" &nbsp; <font color='#C0392B'>{n_unx} unexpected entr{'y' if n_unx == 1 else 'ies'}</font>" if n_unx else ""
+    if n_xtra:
+        extra += f" &nbsp; <font color='#B7791F'>{n_xtra} extra form{'' if n_xtra == 1 else 's'} not marked</font>"
     s100 = round(pct * 100, 1)
     score = Table([[Paragraph(f"{s100:g} / 100", big),
                     Paragraph(f"<b>{total:g} of {out_of:g} marks</b> (scaled to 100)<br/>"
@@ -151,7 +154,7 @@ def build_report(student_name, student_id, key, rows, cats, total, out_of, file_
     story.append(Paragraph("All steps checked", H2))
     data = [[_p("#", HEAD), _p("Category", HEAD), _p("Where", HEAD), _p("What was checked", HEAD),
              _p("Your entry", HEAD_R), _p("Correct", HEAD_R), _p("Marks", HEAD_R), _p("Result", HEAD)]]
-    colour = {"Correct": GREEN}
+    colour = {"Correct": GREEN, "Extra form": AMBER}
     for r in rows:
         res = ParagraphStyle("res", parent=CELL, textColor=colour.get(r["Result"], RED), fontName=FONT_BOLD)
         data.append([_p(r["Step"]), _p(r["Category"]), _p(_lineref(r)), _p(r["Description"]),

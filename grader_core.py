@@ -66,7 +66,9 @@ def _identify(page):
     full = (page.extract_text() or "")[:400]
     for txt in (head, full):
         cont = bool(re.search(r"\bPage\s+\d\b", txt))
-        m = re.search(r"\bSCHEDULE\s+([A-Z0-9]{1,4}(?:-[A-Z]{1,3})?)\b[\s\S]{0,140}?\(Form\s+1040", txt, re.I)
+        # A schedule's title starts a line; other forms (e.g. 6251) mention "Schedule D (Form 1040)" mid-line.
+        m = re.search(r"(?:^|\n)\s*SCHEDULE\s+([A-Z0-9]{1,4}(?:-[A-Z]{1,3})?)\b[\s\S]{0,140}?\(Form\s+1040",
+                      txt, re.I)
         if m:
             return "SCH " + m.group(1).upper(), cont
         if "U.S. Individual Income Tax Return" in txt or re.search(r"\bForm\s+1040(-SR)?\s*\(\d{4}\)", txt):
@@ -378,6 +380,8 @@ def grade(ret, key: AnswerKey):
         if hasattr(ret, "canonical"):        # the same lines under the names the reader uses today
             keyed |= {ret.canonical(s["Form"], s["Line"]) for s in key.steps}
         n = len(rows)
+        key_forms = {norm_form(s["Form"])[0] for s in key.steps}
+        extras = {}                          # extra copies / forms not in this case: listed, never deducted
         for fld in ret.all_fields():
             f, inst = norm_form(fld["form"])
             k_ = (f, inst, norm_line(fld["line"]))
@@ -388,6 +392,10 @@ def grade(ret, key: AnswerKey):
             v = fld["value"]
             if v in ("", 0, 0.0, None, "Unchecked"):
                 continue
+            if inst > 1 or f not in key_forms:
+                e = extras.setdefault((f, inst), {"form": fld["form"], "n": 0, "copy": f in key_forms})
+                e["n"] += 1
+                continue
             n += 1
             rows.append({
                 "Step": n, "Category": "Unexpected entries", "Form": fld["form"], "Line": fld["line"],
@@ -396,6 +404,17 @@ def grade(ret, key: AnswerKey):
                 "Correct Value": "", "Student Value": v, "Marks": 0.0, "Awarded": -float(key.unexpected_marks),
                 "Result": "Unexpected entry",
                 "Feedback": "This line should be blank for this case. Remove the entry and check where it came from.",
+                "Note": "", "Needs Review": False})
+        for e in extras.values():
+            n += 1
+            what = (f"Extra copy of {e['form']}" if e["copy"] else f"{e['form']}: form not needed for this case")
+            rows.append({
+                "Step": n, "Category": "Extra forms", "Form": e["form"], "Line": "-",
+                "Description": what + " (not marked)", "Correct Value": "",
+                "Student Value": f"{e['n']} entr{'y' if e['n'] == 1 else 'ies'}", "Marks": 0.0, "Awarded": 0.0,
+                "Result": "Extra form",
+                "Feedback": ("Only the first copy of each form is marked. Upload one copy of each form." if e["copy"] else
+                             "This form is not part of this case and was not marked. Upload only the forms the case needs."),
                 "Note": "", "Needs Review": False})
     return rows
 

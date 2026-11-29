@@ -123,7 +123,10 @@ def _appearance_text(annot):
                                  and not hasattr(x, "as_numeric")))
         elif op in (b"Td", b"TD", b"T*", b"Tm") and parts and not parts[-1].endswith(" "):
             parts.append(" ")
-    return re.sub(r"\s+", " ", "".join(parts)).strip()
+    text = re.sub(r"\s+", " ", "".join(parts)).strip()
+    # Some PDF programs draw a non-breaking space in an empty multi-line box (e.g. Form 8949 column (a)).
+    # Byte 0xA0 decodes as '\u20ac' in PDFDocEncoding, so a box that shows nothing but such spaces is blank.
+    return "" if re.fullmatch(r"[\s\u00a0\u20ac]*", text) else text
 
 
 def _xfa_values(reader):
