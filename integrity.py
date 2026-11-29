@@ -66,6 +66,7 @@ SIGNALS = {   # kind: (points, plain-language evidence)
     "style_text": (15, "Identical text entries, including capitalisation and spacing"),
 }
 FILE_KINDS = {"file", "filled", "save_id", "xmp_instance", "doc_id", "xmp_document", "meta", "author"}
+ANSWER_KINDS = ("wrong", "all_entries", "style_zero", "style_text")   # follow automatically from a shared file
 TRAINER_KINDS = {"file", "filled"}              # content proof only; the rest may be template values
 TRAINER_TEXT = {"file": "Exactly the trainer's correct-return PDF",
                 "filled": "Built on the trainer's filled-in correct return"}
@@ -513,15 +514,24 @@ def analyse(evals, fps, mistakes, roster=None):
             for k in list(kinds):
                 if k in FILE_KINDS and k != "file":
                     kinds.pop(k)
+        if "file" in kinds or "filled" in kinds:
+            # Same file -> the entries (right and wrong) are identical as a consequence: not extra evidence.
+            n_wrong = len(shared.get((cid, a, b), []))
+            for k in ANSWER_KINDS:
+                kinds.pop(k, None)
+            if n_wrong:
+                txt["same_file_note"] = (f"Because the files are the same, the {n_wrong} wrong "
+                                         f"entr{'y' if n_wrong == 1 else 'ies'} are identical too (not counted again)")
         score = min(100.0, sum(kinds.values()))
         lv = level(score)
         if not lv:
             continue
         ea, eb = ev[(a, cid)], ev[(b, cid)]
+        note = txt.pop("same_file_note", "")
         rows.append({"Level": lv, "Score": round(score), "Case": cid,
                      "Student A": a, "Name A": ea.get("name") or "", "Batch A": ea.get("batch") or "",
                      "Student B": b, "Name B": eb.get("name") or "", "Batch B": eb.get("batch") or "",
-                     "Evidence": " | ".join(txt[k] for k in sorted(kinds, key=lambda k: -kinds[k]))})
+                     "Evidence": " | ".join([txt[k] for k in sorted(kinds, key=lambda k: -kinds[k])] + ([note] if note else []))})
     pairs = pd.DataFrame(rows, columns=["Level", "Score", "Case", "Student A", "Name A", "Batch A", "Student B",
                                         "Name B", "Batch B", "Evidence"])
     if not pairs.empty:
@@ -540,6 +550,13 @@ def analyse(evals, fps, mistakes, roster=None):
                           "Value": e.get("Value", ""), "Student A evidence": e["Student A"],
                           "Student B evidence": e["Student B"], "Note": e.get("Note", ""),
                           "What it means": WHY.get(e["kind"], "")})
+        if "not counted again" in r["Evidence"]:
+            erows.append({"Case": r["Case"], "Student A": r["Student A"], "Student B": r["Student B"],
+                          "Score": r["Score"], "Signal": "Same answers", "Points": "", "Value": "",
+                          "Student A evidence": "", "Student B evidence": "",
+                          "Note": r["Evidence"].split(" | ")[-1],
+                          "What it means": "When two students hand in the same file, every entry - right or wrong - "
+                                           "is the same as a result, so the matching answers are not extra evidence."})
         for who, sid in (("Student A", r["Student A"]), ("Student B", r["Student B"])):
             for h in history.get((r["Case"], sid), [])[:12]:
                 erows.append({"Case": r["Case"], "Student A": r["Student A"], "Student B": r["Student B"],

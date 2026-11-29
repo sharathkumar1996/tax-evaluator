@@ -79,3 +79,17 @@ def test_unfilled_blank_form_gives_no_file_fingerprint():
         format_name = "IRS fillable forms"
     kinds = {k for k, _, _ in fingerprints([("f8949.pdf", blank)], R())}
     assert "file" not in kinds and "xmp_instance" not in kinds and "save_id" not in kinds
+
+
+def test_same_file_answers_not_counted_again():
+    h = "ab" * 16
+    fps = [fp("S01", "file", h, "S01/f1040.pdf (1 bytes)"), fp("S02", "file", h, "S02/f1040.pdf (1 bytes)"),
+           fp("S01", "all_entries", "e", "110 boxes"), fp("S02", "all_entries", "e", "110 boxes")]
+    mis = [{"student_id": s, "case_id": "M03", "form": "SCH 1", "line": "3", "student_value": 17000, "result": "Wrong",
+            "needs_review": False} for s in ("S01", "S02")]
+    res = analyse(EV, fps, mis)
+    p = res["pairs"].iloc[0]
+    assert p["Score"] == 100 and "identical wrong" not in p["Evidence"] and "Every box" not in p["Evidence"]
+    assert "the 1 wrong entry are identical too" in p["Evidence"] or "1 wrong entry" in p["Evidence"]
+    assert set(res["evidence"]["Signal"]) >= {"Exactly the same PDF file", "Same answers"}
+    assert "Same wrong entry" not in set(res["evidence"]["Signal"])
