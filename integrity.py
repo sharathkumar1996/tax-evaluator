@@ -64,9 +64,26 @@ SIGNALS = {   # kind: (points, plain-language evidence)
     "author": (25, "Same computer user name in the file properties"),
     "style_zero": (15, "Typed 0 in exactly the same boxes that others leave blank"),
     "style_text": (15, "Identical text entries, including capitalisation and spacing"),
+    "same_mistakes_marks": (95, "Every mistake identical and the same marks"),
+    "same_mistakes": (65, "Every mistake identical"),
 }
+# Evidence a user can switch on/off when making the report (label -> kinds)
+EVIDENCE_TYPES = {
+    "Identical file": ("file",),
+    "File saved over another student's work": ("filled",),
+    "Same save ID (the student's own save)": ("save_id", "xmp_instance", "doc_id", "xmp_document"),
+    "Every mistake identical + same marks": ("same_mistakes_marks",),
+    "Every mistake identical": ("same_mistakes",),
+    "Some rare mistakes shared": ("wrong",),
+    "Saved in the same second / within 2 minutes": ("meta", "close_save"),
+    "Typing style (zeros, text, every box)": ("style_zero", "style_text", "all_entries"),
+    "Same computer user name (printed PDFs)": ("author",),
+}
+DEFAULT_EVIDENCE = ["Identical file", "File saved over another student's work", "Same save ID (the student's own save)",
+                    "Every mistake identical + same marks", "Every mistake identical"]
+MIN_LEVEL = {"Review": 30, "Likely copied": 60, "Very likely copied": 90}
 FILE_KINDS = {"file", "filled", "save_id", "xmp_instance", "doc_id", "xmp_document", "meta", "author"}
-ANSWER_KINDS = ("wrong", "all_entries", "style_zero", "style_text")   # follow automatically from a shared file
+ANSWER_KINDS = ("wrong", "all_entries", "style_zero", "style_text", "same_mistakes", "same_mistakes_marks")   # follow automatically from a shared file
 TRAINER_KINDS = {"file", "filled"}              # content proof only; the rest may be template values
 TRAINER_TEXT = {"file": "Exactly the trainer's correct-return PDF",
                 "filled": "Built on the trainer's filled-in correct return"}
@@ -355,12 +372,15 @@ def _blank(v):
     return v is None or str(v).strip() in ("", "0", "0.0", "Unchecked", "Not found", "None")
 
 
-def analyse(evals, fps, mistakes, roster=None):
+def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review", same_batch=False,
+            min_mistakes=2):
     """
     evals:    [{student_id, case_id, name, batch, ...}] - the evaluations in scope
     fps:      [{student_id, case_id, kind, value, detail}] - fingerprints (may include TRAINER rows)
     mistakes: [{student_id, case_id, form, line, student_value, result, needs_review}]
     roster:   [{student_id, name, batch}] (optional, for ID checks)
+    evidence: labels of EVIDENCE_TYPES to use (default DEFAULT_EVIDENCE); min_level: lowest level shown;
+    same_batch: only pairs within one batch; min_mistakes: fewest mistakes for 'every mistake identical'.
     Returns a dict of DataFrames: pairs, trainer, groups, students, batches, id_checks.
     """
     ev = {(e["student_id"], e["case_id"]): e for e in evals}
@@ -506,6 +526,66 @@ def analyse(evals, fps, mistakes, roster=None):
         ex = "; ".join(t for _, t in sorted(items, key=lambda x: -x[0])[:3])
         pair_txt[k]["wrong"] = f"{len(items)} identical wrong entr{'y' if len(items) == 1 else 'ies'} ({ex})"
 
+    # ---- every mistake identical (the whole set of wrong / unexpected entries, blanks included)
+    profile = defaultdict(set)
+    for m in mistakes:
+        if (m["student_id"], m["case_id"]) not in ev or m.get("needs_review"):
+            continue
+        if m["result"] not in ("Wrong", "Unexpected entry"):
+            continue
+        v = "(blank)" if _blank(m["student_value"]) else str(m["student_value"]).strip().upper()
+        profile[(m["case_id"], m["student_id"])].add((str(m["form"]), str(m["line"]), v))
+    how_many = defaultdict(int)                               # how many students made each mistake
+    for (cid, _), ms in profile.items():
+        for x in ms:
+            how_many[(cid, x)] += 1
+    same_set = defaultdict(list)
+    for (cid, sid), ms in profile.items():
+        if len(ms) >= max(1, int(min_mistakes)):
+            same_set[(cid, frozenset(ms))].append(sid)
+    for (cid, ms), studs in same_set.items():
+        n = len(by_case[cid])
+        cut = max(3, n * 0.02)
+        rare = [x for x in ms if how_many[(cid, x)] <= cut]
+        # The set must contain a mistake few students made: one common wrong choice (e.g. skipping QBI) changes
+        # many lines at once, so two students can end up with the identical set - and marks - by chance.
+        if len(studs) < 2 or len(studs) > cut or not rare:
+            continue
+        studs = sorted(studs)
+        listing = sorted(ms, key=lambda x: how_many[(cid, x)])
+        for i, a in enumerate(studs):
+            for b in studs[i + 1:]:
+                k = (cid, a, b)
+                ea, eb = ev[(a, cid)], ev[(b, cid)]
+                same_marks = (ea.get("score") is not None and ea.get("score") == eb.get("score")
+                              and ea.get("out_of") == eb.get("out_of"))
+                kind = "same_mistakes_marks" if same_marks else "same_mistakes"
+                pts, text = SIGNALS[kind]
+                pair_pts[k][kind] = pts
+                marks = (f"; both scored {ea.get('score'):g}/{ea.get('out_of'):g}" if same_marks else
+                         f"; marks {ea.get('score')} vs {eb.get('score')}")
+                pair_txt[k][kind] = f"{text} ({len(ms)} mistakes{marks})"
+                for j, x in enumerate(listing):
+                    shown_x = f"{x[0]} line {x[1]}: {x[2]}"
+                    pair_ev[k].append({"kind": kind, "Signal": text if j == 0 else "",
+                                       "Points": pts if j == 0 else "", "Value": shown_x,
+                                       "Student A": shown_x, "Student B": shown_x,
+                                       "Note": f"made by {how_many[(cid, x)]} of {n} students"})
+
+    # ---- only the evidence chosen for this report
+    use = set()
+    for label in (evidence if evidence is not None else DEFAULT_EVIDENCE):
+        use |= set(EVIDENCE_TYPES.get(label, ()))
+    for k in list(pair_pts):
+        for kind in list(pair_pts[k]):
+            if kind not in use:
+                pair_pts[k].pop(kind)
+        if same_batch and (ev[(k[1], k[0])].get("batch") or "") != (ev[(k[2], k[0])].get("batch") or ""):
+            pair_pts[k].clear()
+    if not ({"file", "filled"} & use):
+        trainer_hits.clear()
+    floor = MIN_LEVEL.get(min_level, 30)
+
     # ---- pairs table
     rows = []
     for (cid, a, b), kinds in pair_pts.items():
@@ -514,17 +594,21 @@ def analyse(evals, fps, mistakes, roster=None):
             for k in list(kinds):
                 if k in FILE_KINDS and k != "file":
                     kinds.pop(k)
+        if "same_mistakes_marks" in kinds:                   # the stronger form replaces the plain one
+            kinds.pop("same_mistakes", None)
+        if "same_mistakes" in kinds or "same_mistakes_marks" in kinds:
+            kinds.pop("wrong", None)                          # partial overlap is part of the full match
         if "file" in kinds or "filled" in kinds:
             # Same file -> the entries (right and wrong) are identical as a consequence: not extra evidence.
-            n_wrong = len(shared.get((cid, a, b), []))
+            n_wrong = len(profile.get((cid, a), set()) & profile.get((cid, b), set()))
             for k in ANSWER_KINDS:
                 kinds.pop(k, None)
             if n_wrong:
-                txt["same_file_note"] = (f"Because the files are the same, the {n_wrong} wrong "
-                                         f"entr{'y' if n_wrong == 1 else 'ies'} are identical too (not counted again)")
+                txt["same_file_note"] = (f"They share {n_wrong} identical wrong entr{'y' if n_wrong == 1 else 'ies'}, "
+                                         f"which follows from the same file(s) - not counted again")
         score = min(100.0, sum(kinds.values()))
         lv = level(score)
-        if not lv:
+        if not lv or score < floor:
             continue
         ea, eb = ev[(a, cid)], ev[(b, cid)]
         note = txt.pop("same_file_note", "")
@@ -651,7 +735,11 @@ def analyse(evals, fps, mistakes, roster=None):
                       "% of students flagged (likely or worse)": round((vl + lk) / n * 100, 1) if n else 0.0})
     batches = pd.DataFrame(brows, columns=["Batch", "Students", "Very likely copied", "Likely copied", "Review",
                                            "% of students flagged (likely or worse)"])
+    filters = (f"Evidence used: {', '.join(evidence if evidence is not None else DEFAULT_EVIDENCE)}. "
+               f"Shown from: {min_level}. {'Same batch only. ' if same_batch else ''}"
+               f"'Every mistake identical' needs at least {int(min_mistakes)} mistakes.")
     return {"pairs": pairs, "trainer": trainer, "groups": groups_df, "students": students, "batches": batches,
+            "filters": filters,
             "evidence": evidence, "n_returns": {c: len(v) for c, v in by_case.items()},
             "id_checks": id_checks(evals, roster or [])}
 

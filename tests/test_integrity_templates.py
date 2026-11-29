@@ -67,9 +67,60 @@ def test_shared_mistakes_alone_are_review_at_most_and_common_ones_ignored():
             "needs_review": False} for s in ("S01", "S02") for l, v in (("9 (d)", 5600), ("9 (e)", 3400), ("9 (h)", 2200))]
     mis += [{"student_id": f"S{i:02d}", "case_id": "M03", "form": "1040", "line": "16", "student_value": 5492,
              "result": "Wrong", "needs_review": False} for i in range(10, 25)]
-    res = analyse(EV, [], mis)
+    res = analyse(EV, [], mis, evidence=["Some rare mistakes shared"])
     lv = levels(res)
     assert lv["S01"] == "Review" and lv["S10"] == "No concerns"
+
+
+def _ev_marks(scores):
+    return [{"student_id": s, "case_id": "M03", "name": s, "batch": "B1" if s < "S30" else "B2",
+             "score": scores.get(s, 100.0), "out_of": 100.0} for s in [f"S{i:02d}" for i in range(40)]]
+
+
+def _mis(sid, items):
+    return [{"student_id": sid, "case_id": "M03", "form": f, "line": l, "student_value": v, "result": "Wrong",
+             "needs_review": False} for f, l, v in items]
+
+
+RARE = [("SCH 1", "3", 17000), ("SCH 1", "15", 1201), ("SCH 2", "4", 2402)]
+
+
+def test_every_mistake_identical_with_same_marks_is_strongest():
+    ev = _ev_marks({"S01": 88.0, "S02": 88.0})
+    res = analyse(ev, [], _mis("S01", RARE) + _mis("S02", RARE))
+    p = res["pairs"].iloc[0]
+    assert p["Level"] == "Very likely copied" and "both scored 88/100" in p["Evidence"]
+    assert (res["evidence"]["Note"].str.contains("made by 2 of 40")).any()
+
+
+def test_every_mistake_identical_different_marks_is_likely():
+    ev = _ev_marks({"S01": 88.0, "S02": 87.0})
+    p = analyse(ev, [], _mis("S01", RARE) + _mis("S02", RARE))["pairs"].iloc[0]
+    assert p["Level"] == "Likely copied"
+
+
+def test_partly_different_mistakes_not_flagged_by_default():
+    ev = _ev_marks({})
+    res = analyse(ev, [], _mis("S01", RARE) + _mis("S02", RARE[:2] + [("1040", "16", 5492)]))
+    assert res["pairs"].empty
+
+
+def test_common_mistake_set_is_not_evidence():
+    ev = _ev_marks({})
+    common = [("1040", "16", 5492), ("1040", "24", 7936)]
+    res = analyse(ev, [], [m for i in range(1, 16) for m in _mis(f"S{i:02d}", common)])
+    assert res["pairs"].empty
+
+
+def test_filters_min_level_same_batch_and_min_mistakes():
+    ev = _ev_marks({"S01": 88.0, "S02": 88.0, "S03": 70.0, "S35": 70.0})
+    other = [("SCH C", "1", 18000), ("SCH C", "31", 15700)]
+    mis = _mis("S01", RARE) + _mis("S02", RARE) + _mis("S03", other) + _mis("S35", other)
+    assert len(analyse(ev, [], mis)["pairs"]) == 2                                    # S01-S02 and S03-S35
+    assert len(analyse(ev, [], mis, same_batch=True)["pairs"]) == 1                   # S35 is in B2
+    assert len(analyse(ev, [], mis, min_mistakes=3)["pairs"]) == 1
+    assert len(analyse(ev, [], mis, evidence=["Identical file"])["pairs"]) == 0
+    assert "Same batch only" in analyse(ev, [], mis, same_batch=True)["filters"]
 
 
 def test_unfilled_blank_form_gives_no_file_fingerprint():
@@ -89,7 +140,16 @@ def test_same_file_answers_not_counted_again():
             "needs_review": False} for s in ("S01", "S02")]
     res = analyse(EV, fps, mis)
     p = res["pairs"].iloc[0]
-    assert p["Score"] == 100 and "identical wrong" not in p["Evidence"] and "Every box" not in p["Evidence"]
-    assert "the 1 wrong entry are identical too" in p["Evidence"] or "1 wrong entry" in p["Evidence"]
+    assert p["Score"] == 100 and "not counted again" in p["Evidence"] and "Every box" not in p["Evidence"]
+    assert "share 1 identical wrong entry" in p["Evidence"]
     assert set(res["evidence"]["Signal"]) >= {"Exactly the same PDF file", "Same answers"}
     assert "Same wrong entry" not in set(res["evidence"]["Signal"])
+
+
+def test_identical_set_of_common_cascade_mistakes_is_chance():
+    """Real case: skipping QBI changes 9 lines; 7-16 of 75 students did it, two matched exactly by chance."""
+    ev = _ev_marks({"S01": 85.0, "S02": 85.0})
+    cascade = [("1040", l, v) for l, v in (("13a", 0), ("14", 15750), ("15", 49328), ("16", 5492), ("37", 3760))]
+    mis = _mis("S01", cascade) + _mis("S02", cascade)
+    mis += [m for i in range(3, 12) for m in _mis(f"S{i:02d}", cascade + [("1040", "38", i)])]
+    assert analyse(ev, [], mis)["pairs"].empty

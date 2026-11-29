@@ -140,10 +140,35 @@ def _management(c):
 
 
 def _integrity(c):
+    from integrity import DEFAULT_EVIDENCE, EVIDENCE_TYPES, MIN_LEVEL
     from integrity_report import integrity_excel, integrity_pdf
     scope = f"Batches: {', '.join(sorted({x['batch'] for x in c['studs']}))} · Mock returns: {', '.join(c['fc'])}"
     st.markdown("**Integrity report** – copying and shared files across the chosen mock returns.")
-    res = lambda: integrity(tuple(c["fc"]))
+    with st.container(border=True):
+        st.markdown("**Filters**")
+        ev = st.multiselect("Evidence to use", list(EVIDENCE_TYPES), default=DEFAULT_EVIDENCE, key="int_ev",
+                            help="Strongest: identical file, file saved over another's work, the student's own save "
+                                 "ID, every mistake identical with the same marks. The last four are supporting "
+                                 "evidence and can happen by chance.")
+        a, b, d = st.columns(3)
+        lvl = a.selectbox("Show from", list(MIN_LEVEL), index=0, key="int_lvl",
+                          help="Lowest level included in the report.")
+        mm_ = b.number_input("'Every mistake identical' needs at least", min_value=1, max_value=20, value=2,
+                             step=1, key="int_mm", help="Mistakes in each return. With very few mistakes, two "
+                                                        "students can match by chance.")
+        sb = d.checkbox("Same batch only", value=False, key="int_sb",
+                        help="Only compare students within one batch (students in different batches rarely sit "
+                             "together).")
+        if not ev:
+            st.warning("Choose at least one kind of evidence.")
+            return
+    res = lambda: integrity(tuple(c["fc"]), evidence=tuple(ev), min_level=lvl, same_batch=sb, min_mistakes=mm_)
+    r0 = res()
+    if r0:
+        st0 = r0["students"]
+        cnt = {k: int((st0["Integrity"] == k).sum()) for k in MIN_LEVEL}
+        st.caption(f"With these filters: {cnt['Very likely copied']} very likely copied, {cnt['Likely copied']} "
+                   f"likely, {cnt['Review']} for review, out of {len(st0)} students · {len(r0['pairs'])} pairs.")
     prepared("int_pdf", "Prepare PDF", lambda: integrity_pdf(ctx.institute, scope, res()),
              f"Integrity_report_{stamp()}.pdf", "application/pdf")
     prepared("int_xlsx", "Prepare Excel", lambda: integrity_excel(scope, res()), f"Integrity_report_{stamp()}.xlsx",

@@ -213,16 +213,19 @@ def outsiders():
     return _once("outsiders", build)
 
 
-def integrity(case_ids):
-    """Integrity analysis of the chosen mock returns; re-run only when the evaluations change."""
+def integrity(case_ids, evidence=None, min_level="Review", same_batch=False, min_mistakes=2):
+    """Integrity analysis of the chosen mock returns; re-run only when the evaluations or filters change."""
     from integrity import analyse
     evs_in = [e for e in data.evaluations if e["case_id"] in case_ids]
+    opts = (tuple(evidence) if evidence is not None else None, min_level, bool(same_batch), int(min_mistakes))
     sig = (tuple(sorted(case_ids)), len(evs_in), max((str(e.get("evaluated_at") or "") for e in evs_in), default=""),
-           len(data.students))
+           len(data.students), opts)
     if ss.get("integ_sig") != sig:
         ids = {e["student_id"] for e in evs_in}
         mis = [m for m in data.mistakes if m["case_id"] in case_ids and m["student_id"] in ids]
-        ss.integ_res = analyse(evs_in, ctx.db.fingerprints(list(case_ids)), mis, data.students) if evs_in else None
+        ss.integ_res = analyse(evs_in, ctx.db.fingerprints(list(case_ids)), mis, data.students,
+                               evidence=list(evidence) if evidence is not None else None, min_level=min_level,
+                               same_batch=same_batch, min_mistakes=min_mistakes) if evs_in else None
         ss.integ_sig = sig
         ss.integ_at = datetime.now().strftime("%d %b %H:%M")
     return ss.integ_res

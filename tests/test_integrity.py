@@ -43,7 +43,9 @@ def result(tmp_path_factory):
         rows = flag(grade(ret, key))
         db.save_evaluation(sid, "C03", fl[0][0], return_metrics(rows), rows, "h", "test",
                            source_format=ret.format_name, fingerprints=fingerprints(fl, ret))
-    res = analyse(db.evaluations(), db.fingerprints(["C03"]), db.mistakes(), db.students())
+    from integrity import EVIDENCE_TYPES
+    res = analyse(db.evaluations(), db.fingerprints(["C03"]), db.mistakes(), db.students(),
+                  evidence=list(EVIDENCE_TYPES))
     db.close()
     return res
 
@@ -66,9 +68,8 @@ def test_file_saved_over_another_students_work(result):
 
 def test_shared_rare_wrong_answers(result):
     p = pair(result, "S4", "S5")
-    # shared mistakes alone are supporting evidence: 'Review', never 'Likely copied' (one wrong choice often
-    # changes several lines, and a few students make the same mistake independently)
-    assert p is not None and p["Level"] == "Review" and "3 identical wrong entries" in p["Evidence"]
+    # S4 and S5 made only these 3 rare mistakes and have the same marks: every mistake identical
+    assert p is not None and p["Level"] == "Very likely copied" and "Every mistake identical" in p["Evidence"]
 
 
 def test_trainer_file(result):

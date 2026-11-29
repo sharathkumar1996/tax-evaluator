@@ -83,7 +83,7 @@ def integrity_pdf(institute, scope, res):
     W = size[0] - 28 * mm
     n, c = _counts(res)
     s = [Paragraph(_esc(institute.upper()), SM), Paragraph("Practical Tax Return Training - Integrity Report", H1),
-         Paragraph(_esc(scope), SM), Spacer(1, 6),
+         Paragraph(_esc(scope), SM), Paragraph(_esc(res.get("filters", "")), SM), Spacer(1, 6),
          _cards([("Students checked", f"{n:,}"), ("Very likely copied", str(c["Very likely copied"])),
                  ("Likely copied", str(c["Likely copied"])), ("Review", str(c["Review"])),
                  ("Groups", str(len(res["groups"]))), ("Built on trainer's file", str(len(res["trainer"])))], W),
@@ -109,8 +109,9 @@ def integrity_pdf(institute, scope, res):
     s += [Paragraph("How the score is made", H2),
           Paragraph(_esc("Each piece of evidence adds points (capped at 100): " +
                          "; ".join(f"{t} ({p})" for p, t in SIGNALS.values()) +
-                         f"; the same unusual wrong answers (up to {WRONG_MAX:g}, only mistakes made by very few "
-                         "students, rarer ones count more); saved within 2 minutes of each other (10). "
+                         f"; some rare wrong answers shared (up to {WRONG_MAX:g}, only mistakes made by very few "
+                         "students); saved within 2 minutes of each other (10). 'Every mistake identical' means the "
+                         "two returns have exactly the same set of wrong entries (and the set is rare in the class). "
                          "90+ = very likely copied, 60+ = likely, 30+ = review. Not evidence: IDs and time stamps "
                          "that come from the IRS's blank forms, files saved far from the mock date, an unfilled "
                          "blank form, and mistakes many students make."), SM)]
@@ -122,7 +123,7 @@ def integrity_pdf(institute, scope, res):
 def integrity_excel(scope, res):
     buf = io.BytesIO()
     n, c = _counts(res)
-    summary = pd.DataFrame([("Scope", scope), ("Students checked", n),
+    summary = pd.DataFrame([("Scope", scope), ("Filters", res.get("filters", "")), ("Students checked", n),
                             ("Very likely copied", c["Very likely copied"]), ("Likely copied", c["Likely copied"]),
                             ("Review", c["Review"]), ("Groups of linked students", len(res["groups"])),
                             ("Built on trainer's file", len(res["trainer"])), ("Note", CAUTION),
