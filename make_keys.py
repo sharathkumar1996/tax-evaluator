@@ -41,12 +41,19 @@ HOW = [
                              "if the label appears more than once)."),
     ("Correct Value", "Amounts as whole numbers (48000, not $48,000; negative -500). Text exactly as it should appear. "
                       "Filing status S, MFJ, MFS, HOH or QW. Checkboxes: Checked / Unchecked. Leave blank if the box must be empty."),
+    ("Lenient text", "Names and descriptions are matched by their words, ignoring case, punctuation and word order. An entry with "
+                     "extra words, or with at least two of the key's words, is accepted ('Software subscription' = 'Video "
+                     "editing software subscription'; '1.5 ETH' = 'Ether 1.5 ETH'). Dates match in any common format "
+                     "(3/2/2023 = 03/02/2023)."),
+    ("Any value / alternatives", "*  = any entry, or none, is accepted (e.g. an optional business address).   "
+                                 "A | B  = either answer is accepted (e.g. 512100 | 512191)."),
     ("Marks", "Marks for this step. Any difference from the key loses the full marks for the step."),
     ("Tolerance ($)", "Allowed difference for rounding only. Usually 1 for amounts, 0 for everything else."),
     ("Feedback if Wrong", "Shown in the student's report when the step is wrong. Explain the correct treatment."),
     ("Unexpected entries", "If 'Marks deducted per unexpected entry' has a number, every amount the student entered on a line "
                            "that is NOT in this key (a line that should be blank) is listed as a mistake and deducts that many "
-                           "marks. Leave it blank to switch the check off; 0 lists them without deducting."),
+                           "marks. Leave it blank to switch the check off; 0 lists them without deducting. Name and SSN boxes at the "
+                           "top of a form are never counted."),
 ]
 
 CATS = ("Personal Information,Filing Status,Dependents,Income,Adjustments,Deductions,Tax & Credits,"

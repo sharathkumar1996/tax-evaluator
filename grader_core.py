@@ -291,12 +291,54 @@ def _clean_text(x):
     return t
 
 
+def _as_date(x):
+    """'3/2/2023', '03/02/2023', '03-02-2023' or an Excel date -> (2023, 3, 2); None if not a date."""
+    if hasattr(x, "year") and hasattr(x, "month") and hasattr(x, "day"):
+        return (x.year, x.month, x.day)
+    m = re.fullmatch(r"\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})\s*", str(x))
+    if not m:
+        return None
+    mo, d, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if y < 100:
+        y += 2000
+    return (y, mo, d) if 1 <= mo <= 12 and 1 <= d <= 31 else None
+
+
+def _words(x):
+    """Words of a free-text entry, ignoring case, punctuation and spacing ('1.5 ETH (Ether)' -> 1.5, ETH, ETHER)."""
+    return [w for w in re.findall(r"\d+(?:\.\d+)?|[A-Z0-9']+", str(x).upper()) if w]
+
+
+def _text_match(student, correct):
+    """Lenient match for names and descriptions: the same words in any order, or one entry holding every word of
+    the other (at least two words when the student wrote less): 'Software subscription' = 'Video editing software
+    subscription', '1.5 ETH' = 'Ether 1.5 ETH'."""
+    if _clean_text(student) == _clean_text(correct):
+        return True
+    sw, cw = _words(student), _words(correct)
+    if not sw or not cw:
+        return False
+    s_set, c_set = set(sw), set(cw)
+    if s_set == c_set or c_set <= s_set:
+        return True
+    return len(s_set) >= 2 and s_set <= c_set
+
+
+ANY_VALUE = ("*", "ANY")
+
+
 def _match(student, correct, tol):
     if student is None:
         return False
     c, s = correct, student
+    if isinstance(c, str) and c.strip().upper() in ANY_VALUE:     # '*' = any entry (or none) is accepted
+        return True
+    if isinstance(c, str) and "|" in c:                             # 'A | B' = either answer is accepted
+        return any(_match(s, alt.strip(), tol) for alt in c.split("|") if alt.strip())
     if isinstance(c, str) and c.strip() == "":
         return (str(s).strip() == "") or (_is_num(s) and _num(s) == 0) or str(s) == "Unchecked"
+    if _as_date(c) and _as_date(s):                                 # 3/2/2023 = 03/02/2023
+        return _as_date(c) == _as_date(s)
     if _is_num(c) and _is_num(s) and not re.search(r"\d-\d", str(c)):
         return abs(_num(s) - _num(c)) <= float(tol or 0) + 1e-9
     cs, ss_ = str(c).strip().lower(), str(s).strip().lower()
@@ -308,7 +350,14 @@ def _match(student, correct, tol):
         return ss_ in ("x", "checked", "\u2713", "\u2714")
     if cs in ("unchecked", "blank"):
         return ss_ in ("unchecked", "")
-    return _clean_text(c) == _clean_text(s)
+    if cs in ("yes", "no") or ss_ in ("yes", "no", "unchecked", "checked"):
+        return _clean_text(c) == _clean_text(s)
+    return _text_match(s, c)
+
+
+# Name / SSN boxes at the top of every schedule and form page: never 'unexpected entries'.
+def _identity_line(ln):
+    return re.fullmatch(r"(name|ssn)( \(page \d+\))?", ln) is not None
 
 
 def grade(ret, key: AnswerKey):
@@ -334,7 +383,7 @@ def grade(ret, key: AnswerKey):
             k_ = (f, inst, norm_line(fld["line"]))
             ln_ = norm_line(fld["line"])
             if (k_ in keyed or ln_.startswith("dep") or ln_ in F1040_FIELDS or ln_ == "fs"
-                    or fld.get("unlinked")):
+                    or _identity_line(ln_) or fld.get("unlinked")):
                 continue            # only amounts on numbered lines count as unexpected entries
             v = fld["value"]
             if v in ("", 0, 0.0, None, "Unchecked"):
