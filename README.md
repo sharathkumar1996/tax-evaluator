@@ -194,6 +194,7 @@ Line, Correct Value, Marks, Tolerance and Feedback. Line can be:
 
 Leave Correct Value blank when the box must be empty.
 
+Only text is lenient: amounts, codes and ZIPs are always matched exactly (within the row's Tolerance).
 Names and descriptions are marked leniently: same words in any order, ignoring case and punctuation; an entry with
 extra words, or with at least two of the key's words, is accepted ('Software subscription' = 'Video editing software
 subscription'). Dates match in any common format (3/2/2023 = 03/02/2023). Write `*` when any entry (or none) is fine,

@@ -339,8 +339,8 @@ def _match(student, correct, tol):
         return (str(s).strip() == "") or (_is_num(s) and _num(s) == 0) or str(s) == "Unchecked"
     if _as_date(c) and _as_date(s):                                 # 3/2/2023 = 03/02/2023
         return _as_date(c) == _as_date(s)
-    if _is_num(c) and _is_num(s) and not re.search(r"\d-\d", str(c)):
-        return abs(_num(s) - _num(c)) <= float(tol or 0) + 1e-9
+    if _is_num(c) and not re.search(r"\d-\d", str(c)):           # amounts, codes, ZIPs: always strict
+        return _is_num(s) and abs(_num(s) - _num(c)) <= float(tol or 0) + 1e-9
     cs, ss_ = str(c).strip().lower(), str(s).strip().lower()
     if cs in FILING_STATUS or ss_ in FILING_STATUS:
         return FILING_STATUS.get(cs, cs.upper()) == FILING_STATUS.get(ss_, ss_.upper())

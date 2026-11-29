@@ -43,3 +43,13 @@ def test_name_and_ssn_boxes_are_identity_lines():
     for ln in ("name", "ssn", "name (page 2)", "ssn (page 2)"):
         assert _identity_line(ln)
     assert not _identity_line("1a") and not _identity_line("e")
+
+
+def test_numbers_are_never_lenient():
+    assert not _match("2200 gain", 2200, 1)
+    assert not _match("512100 video editing", "512100", 0)
+    assert not _match("approx 17,300", 17300, 1)
+    assert not _match("", 2200, 1) and not _match("2,202", 2200, 1)
+    assert _match("$2,200", 2200, 0) and _match("2200.00", "2200", 0)
+    assert not _match("75205", "75204", 0)
+    assert not _match("2.5 ETH", "1.5 ETH", 0)         # a number inside a description must still be right
