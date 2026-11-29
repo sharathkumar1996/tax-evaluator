@@ -5,14 +5,67 @@ from datetime import datetime
 import pandas as pd
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer
+from reportlab.platypus import CondPageBreak, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
-from integrity import LEVELS, SIGNALS
+from integrity import LEVELS, SIGNALS, WRONG_MAX
 from pdf_common import H1, H2, SM, B, _cards, _esc, _footer, _table
 
-CAUTION = ("These are signals for a conversation, not proof. Before any action, open both returns, compare the "
-           "evidence listed, and hear the students. Students in the same lab may legitimately share a computer "
-           "or save at the same time; common mistakes are already filtered out.")
+CAUTION = ("Each flagged pair has an evidence page at the end of this report: what is identical, in which files, "
+           "and why it cannot happen by chance. Before any action, open both returns, check the evidence and hear "
+           "the students. Values every student gets from the IRS's own blank forms, mistakes many students make, "
+           "and saves at the same moment in a lab are not counted as evidence.")
+VERIFY = ("How to check an identical file yourself: download both students' files and, in Windows, open Command "
+          "Prompt and run  certutil -hashfile \"<file>\" SHA256  for each. Identical files give the same code (its "
+          "first characters are shown in the evidence). Opening both PDFs side by side shows the same entries.")
+
+
+def _evidence_pages(res, W):
+    """One evidence block per flagged pair: what matched, in which files, and what it means."""
+    pairs, ev = res["pairs"], res.get("evidence")
+    if pairs.empty or ev is None or ev.empty:
+        return []
+    group_of = {}
+    for _, g in res["groups"].iterrows():
+        for sid in str(g["Student IDs"]).split(", "):
+            group_of[(g["Case"], sid)] = g["Group"]
+    out = [PageBreak(), Paragraph("Evidence for each flagged pair", H2), Paragraph(_esc(VERIFY), SM), Spacer(1, 4)]
+    for _, r in pairs.iterrows():
+        rows = ev[(ev["Case"] == r["Case"]) & (ev["Student A"] == r["Student A"]) & (ev["Student B"] == r["Student B"])]
+        g = group_of.get((r["Case"], r["Student A"]), "")
+        head = (f"{r['Level']} ({r['Score']}) - {r['Case']}{' - group ' + g if g else ''}: "
+                f"{r['Name A'] or ''} ({r['Student A']}, {r['Batch A'] or 'no batch'})  and  "
+                f"{r['Name B'] or ''} ({r['Student B']}, {r['Batch B'] or 'no batch'})")
+        main = rows[rows["Signal"] != "Save history"].copy()
+        main["Points"] = [f"{p:g}" if isinstance(p, (int, float)) and p == p else "" for p in main["Points"]]
+        wrong = main["Signal"] == "Same wrong entry"
+        if wrong.any():                      # the points belong to all shared mistakes together
+            first = main.index[wrong][0]
+            main.loc[wrong, "Points"] = ""
+            main.loc[first, "Points"] = f"{float(rows.loc[first, 'Points']):g} for all {int(wrong.sum())}"
+        tbl = main.assign(**{"Matched": main["Value"].where(main["Value"].astype(str) != "", main["Note"])})
+        tbl = tbl.assign(**{"Matched": [f"{m} ({n})" if n and n not in str(m) else m
+                                        for m, n in zip(tbl["Matched"], tbl["Note"])]})
+        show = tbl[["Signal", "Points", "Matched", "Student A evidence", "Student B evidence"]].rename(columns={
+            "Signal": "Evidence", "Matched": "What matched", "Student A evidence": f"{r['Student A']} - file / entry",
+            "Student B evidence": f"{r['Student B']} - file / entry"})
+        means = [f"<b>{_esc(sig)}</b>: {_esc(why)}" for sig, why in
+                 main.drop_duplicates("What it means")[["Signal", "What it means"]].itertuples(index=False) if why]
+        hist = rows[rows["Signal"] == "Save history"]
+        block = [CondPageBreak(60 * mm), Paragraph(_esc(head), B),
+                 _table(show, [44 * mm, 14 * mm, 52 * mm, (W - 110 * mm) / 2, (W - 110 * mm) / 2])]
+        block += [Paragraph(m, SM) for m in means]
+        if not hist.empty:
+            ha = [h for h in hist["Student A evidence"] if h][:7]
+            hb = [h for h in hist["Student B evidence"] if h][:7]
+            import pandas as _pd
+            ht = _pd.DataFrame({f"{r['Student A']} - save history": ha + [""] * (max(len(ha), len(hb)) - len(ha)),
+                                f"{r['Student B']} - save history": hb + [""] * (max(len(ha), len(hb)) - len(hb))})
+            block += [Spacer(1, 2), _table(ht, [W / 2, W / 2]),
+                      Paragraph(_esc("Save history: when and with which program each file was last saved. A date long "
+                                     "before the mock (e.g. Dec 2025 / Jan 2026) is the IRS's own date: the student's "
+                                     "PDF program did not record a save of its own."), SM)]
+        out += [KeepTogether(block[:3]), *block[3:], Spacer(1, 8)]
+    return out
 
 
 def _counts(res):
@@ -56,8 +109,12 @@ def integrity_pdf(institute, scope, res):
     s += [Paragraph("How the score is made", H2),
           Paragraph(_esc("Each piece of evidence adds points (capped at 100): " +
                          "; ".join(f"{t} ({p})" for p, t in SIGNALS.values()) +
-                         "; the same unusual wrong answers (up to 70, rarer mistakes count more); saved within "
-                         "2 minutes of each other (10). 90+ = very likely copied, 60+ = likely, 30+ = review."), SM)]
+                         f"; the same unusual wrong answers (up to {WRONG_MAX:g}, only mistakes made by very few "
+                         "students, rarer ones count more); saved within 2 minutes of each other (10). "
+                         "90+ = very likely copied, 60+ = likely, 30+ = review. Not evidence: IDs and time stamps "
+                         "that come from the IRS's blank forms, files saved far from the mock date, an unfilled "
+                         "blank form, and mistakes many students make."), SM)]
+    s += _evidence_pages(res, W)
     doc.build(s, onFirstPage=_footer(institute, "Integrity report"), onLaterPages=_footer(institute, "Integrity report"))
     return buf.getvalue()
 
@@ -73,8 +130,9 @@ def integrity_excel(scope, res):
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         summary.to_excel(xw, sheet_name="Summary", index=False)
         for name, key in [("By batch", "batches"), ("Students", "students"), ("Flagged pairs", "pairs"),
-                          ("Groups", "groups"), ("Trainer file", "trainer"), ("ID checks", "id_checks")]:
-            df = res[key]
+                          ("Evidence", "evidence"), ("Groups", "groups"), ("Trainer file", "trainer"),
+                          ("ID checks", "id_checks")]:
+            df = res.get(key, pd.DataFrame())
             (df if not df.empty else pd.DataFrame({"Note": ["Nothing found"]})).to_excel(xw, sheet_name=name, index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:

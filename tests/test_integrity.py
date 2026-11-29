@@ -66,7 +66,9 @@ def test_file_saved_over_another_students_work(result):
 
 def test_shared_rare_wrong_answers(result):
     p = pair(result, "S4", "S5")
-    assert p is not None and p["Score"] >= 60 and "3 identical wrong entries" in p["Evidence"]
+    # shared mistakes alone are supporting evidence: 'Review', never 'Likely copied' (one wrong choice often
+    # changes several lines, and a few students make the same mistake independently)
+    assert p is not None and p["Level"] == "Review" and "3 identical wrong entries" in p["Evidence"]
 
 
 def test_trainer_file(result):

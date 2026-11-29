@@ -56,8 +56,11 @@ SIGNALS = {   # kind: (points, plain-language evidence)
     "xmp_instance": (90, "Same PDF save ID (XMP) - the same saved copy of the form"),
     "doc_id": (60, "Same original PDF document ID - printed from the same file"),
     "xmp_document": (60, "Same original PDF document ID (XMP)"),
-    "meta": (70, "Same created and saved time stamps, to the second, and same software"),
-    "all_entries": (50, "Every box identical, including how numbers and names were typed"),
+    # Supporting signals: they happen by chance too (two of 75 students save in the same second about
+    # 20 times in one mock; two fully correct returns typed the same way are identical), so on their own
+    # they never reach 'Likely copied'.
+    "meta": (15, "Saved in the same second with the same software"),
+    "all_entries": (30, "Every box identical, including how numbers and names were typed"),
     "author": (25, "Same computer user name in the file properties"),
     "style_zero": (15, "Typed 0 in exactly the same boxes that others leave blank"),
     "style_text": (15, "Identical text entries, including capitalisation and spacing"),
@@ -66,7 +69,94 @@ FILE_KINDS = {"file", "filled", "save_id", "xmp_instance", "doc_id", "xmp_docume
 TRAINER_KINDS = {"file", "filled"}              # content proof only; the rest may be template values
 TRAINER_TEXT = {"file": "Exactly the trainer's correct-return PDF",
                 "filled": "Built on the trainer's filled-in correct return"}
+WHY = {   # what each signal means, for the evidence pages
+    "file": "The two PDFs are byte-for-byte identical. Forms filled in separately never are: every save writes "
+            "its own time stamp and ID. Check it yourself: in Windows run  certutil -hashfile \"<file>\" SHA256  on "
+            "both files - the codes start with the same characters shown here.",
+    "filled": "One student's file contains, inside its own save history, a save that is byte-identical to the other "
+              "student's filled-in form: the file was opened from the other student's copy and saved again.",
+    "save_id": "The internal save ID a PDF program writes each time it saves a file is the same in both files, and "
+               "the IRS blank form does not carry it - so both files come from the same saved copy.",
+    "xmp_instance": "The save ID (XMP) a PDF program writes each time it saves is the same in both files, and the "
+                    "IRS blank form does not carry it - so both files come from the same saved copy.",
+    "doc_id": "Same original document ID: printed from the same file.",
+    "xmp_document": "Same original document ID (XMP): printed from the same file.",
+    "meta": "Both files record the same 'last saved' second, with the same software (the IRS's own time stamps "
+            "are excluded). Supporting only: in a lab two students save in the same second by chance.",
+    "author": "Same computer user name in the file properties.",
+    "all_entries": "Every filled-in box is identical, including how numbers and names were typed (commas, spaces, "
+                   "capitals). Supporting only: two fully correct returns typed the same way are identical too.",
+    "style_zero": "Both typed 0 in exactly the same set of boxes that other students leave blank (supporting only).",
+    "style_text": "Every text entry is typed identically, including capitals and spacing (supporting only).",
+    "wrong": "The same wrong figure on the same line. Only mistakes that few students made count: a mistake many "
+             "students make is a shared misunderstanding, not copying. Supporting evidence only.",
+    "close_save": "Saved within two minutes of each other (weak: could be the same lab session).",
+}
+WRONG_MAX = 45          # shared mistakes alone: 'Review' at most (one wrong choice often changes several lines)
 CLOSE_SAVE_SECONDS = 120
+EXAM_WINDOW_DAYS = 10
+# IDs inside the official IRS blank forms (every save the IRS made before publishing). They are the same
+# for every student who downloaded the form, so they are never evidence. Others are caught because many
+# students share them.
+IRS_FORM_IDS = frozenset({
+    '\x02Fÿ¢\x15º‹¿ﬂäì‚Y¢Ö¬',
+    '\x04{Á¢IQåŽGL½èÞ†3Ž',
+    '\x0bò\x06÷¶t×C·Û⁄¯¿YÕ}',
+    '1655bc95a73a69fab9f3580d40d5e165',
+    '23f8746fa1485145b420bf447f79fe58',
+    '247fa8a56fc5af4e81a335ae131fce3e',
+    '36bf0a770194f541925db78c162d57d5',
+    '5a3c7fb4a95ccb4e83c90d431edc1244',
+    '82ad8b807465b835a50b68c364d3d4d0',
+    '97bc889ff9857a47be11159ce5fc13d1',
+    'O¬\x0cÀ/}nAıí‘ž\x03EÁø',
+    'WÄ(ô\x08\x02KE‘:Fÿ››n¯',
+    'bcba441c8f92de00c119d86eb7db5749',
+    'c60fa414e87e004293d9b70f680683b1',
+    'ec0f08c426880642a8443d2ee22bf000',
+    'lS¤Ö˛ŁﬁKŁž¬YÜÌe¡',
+    'rL\x13a†Ú=Nj±ˇÌA\x17¯ê',
+    'uuid:0e4574f5-20ad-4e04-8c2c-41912987547a',
+    'uuid:137713b3-5416-401b-a32e-188461033172',
+    'uuid:19af69d4-541b-4298-b6d9-63d824c24ac5',
+    'uuid:2d749f9b-53fc-4806-bd57-347c614a679f',
+    'uuid:3da10ad4-2614-4fa7-9009-7b30d918d7c2',
+    'uuid:4429780b-5740-4b85-b1be-2be9151547f5',
+    'uuid:44cf028c-0ea8-4bcf-9b97-33733f72152d',
+    'uuid:46ec58a3-99f5-42a8-9f8b-e4389b4f5703',
+    'uuid:4bd5552a-2cbf-48b3-9471-5b5a2d650364',
+    'uuid:504c0f41-6681-47d8-8442-4ca75dbf1211',
+    'uuid:5565cb9c-8459-4164-87bd-6fa59434c64f',
+    'uuid:58d84ff4-4b68-4223-805b-2569024e55dd',
+    'uuid:5b58291d-62ad-45cf-83a4-3066638d6944',
+    'uuid:5d7e41a4-07e2-4272-8dda-3c6beae7320d',
+    'uuid:5dd069c2-101d-48ed-bb8b-6a746f9e37e0',
+    'uuid:5f776250-30ae-4048-a30a-0100639f18ab',
+    'uuid:6ca12f82-3ac3-4dc1-a536-0177490500d5',
+    'uuid:701c78f8-562d-49a1-b6be-1eeb0603674f',
+    'uuid:916b484c-8d03-4362-8e6b-263c5c32c6e0',
+    'uuid:b3b0dbb9-af19-43e9-8dfa-ae78356bbbda',
+    'uuid:c14eb7e9-2a79-4c7c-b104-663dd29c84ec',
+    'uuid:c90df09e-7e50-4325-8ac3-8ac3ad164760',
+    'uuid:d5dd4611-950e-4f09-bad5-a7eb4e87d297',
+    'uuid:ec138c3f-ba6f-4ac2-a022-b0d9539348eb',
+    'zßƒÇÑˆ›J©^¢Åé\x02$±',
+    '¨‰\x10‚´ﬁJú÷ðœ¦ï\x14×k',
+    '«‘˙¶Óûò@ºUÑ/\rÿßﬁ',
+    '²\x0cÑôcO"ýkà$ü$]ŽK',
+    'Ì\x17‹|łàû‰\x0cüˆV#éò[',
+    'å˘\x15ÉÔ5´E−\x0cj\x14–ÿ\x08ÿ',
+    'ö2Erà›e@£ıëf\x106æ£',
+    'üłÊß µ³E¥−ôŽvÂÔù',
+    'ŁVŽ>5Ìˆ][æL—§0&[',
+    'œ—\x10\t¾C\x0cKıˇt\n"½îø',
+    'ƒÍ0ö6»üAŁÓ·\x0cPÅˇﬂ',
+    'ˆÄ(¿¶70A‘\x08—ä FÆ0',
+    '˚ª¢ž‡Š¾‰·\x100û;á\x14¥',
+    '˜$CÁõ…˙L™°esq\tô™',
+    '‚ÊîoÑ‚k@š\x02°J%ˆ\x03S',
+    '“½·% ß©C¿8ÓRà0÷Ü'
+})   # a file's IDs / time stamps are the student's only if it was saved around the mock
 CLOSE_SAVE_POINTS = 10
 
 
@@ -149,54 +239,75 @@ def _revisions(data, limit=20):
     return ends[-limit:]
 
 
+def _meta(rd):
+    """(key, created, modified, software) from a PDF's document properties."""
+    try:
+        info = {k: str(v) for k, v in (rd.metadata or {}).items()}
+    except Exception:
+        info = {}
+    created, modified = info.get("/CreationDate", ""), info.get("/ModDate", "")
+    software = (info.get("/Producer", "") + " / " + info.get("/Creator", "")).strip(" /")
+    return f"{created}|{modified}|{software}", created, modified, software
+
+
+def _when(pdf_date):
+    dt = _pdf_date(pdf_date) if pdf_date else None
+    if not dt:
+        return pdf_date or ""
+    return dt.strftime("%d %b %Y %H:%M:%S") + (f" {dt.strftime('%z')[:3]}:{dt.strftime('%z')[3:]}" if dt.tzinfo else "")
+
+
 # ------------------------------------------------------------------ 1. fingerprints of one return
 def fingerprints(files, ret=None):
     """files: [(name, bytes)] of one return; ret: the reader's result. Returns [(kind, value, detail)]."""
     out = []
     fillable = getattr(ret, "format_name", "") == "IRS fillable forms"
     for name, data in files:
-        out.append(("file", _h(data), name))
         try:
             rd = PdfReader(io.BytesIO(data))
         except Exception:
+            out.append(("file", _h(data), f"{name} ({len(data):,} bytes)"))
             continue
         ends = _revisions(data)
         whole = data.rstrip()
-        # every filled-in version inside the file (earlier saves + the final one)
-        first_ids = None
+        # Every save inside the file. Saves made while the form is still blank belong to whoever published
+        # it (the IRS saves its own forms several times before release): their IDs, time stamps and bytes
+        # are the same for every student who downloaded the form, so they are never evidence.
+        template_ids, template_meta, history, any_filled = set(), set(), [], not fillable
         for i, end in enumerate(ends):
             part = data[:end]
             try:
                 prd = rd if part == whole else PdfReader(io.BytesIO(part))
             except Exception:
                 continue
-            if i == 0:
-                first_ids = _ids(prd)
-            if fillable and _filled(prd):
+            pmeta = _meta(prd)
+            if fillable and not _filled(prd):
+                template_ids |= set(_ids(prd).items())
+                template_meta.add(pmeta[0])
+                continue
+            any_filled = True
+            if fillable:
                 out.append(("filled", _h(part), f"{name} (save {i + 1} of {len(ends)})"))
-        ids = _ids(rd)
-        if fillable:
-            # only IDs the viewer changed after the blank form was downloaded are evidence
-            if first_ids is not None and len(ends) > 1:
-                for k in ("save_id", "xmp_instance"):
-                    if ids.get(k) and ids.get(k) != first_ids.get(k):
-                        out.append((k, ids[k], name))
-        else:
-            for k, v in ids.items():
-                out.append((k, v, name))
-        info = {}
-        try:
-            info = {k: str(v) for k, v in (rd.metadata or {}).items()}
-        except Exception:
-            pass
-        created, modified = info.get("/CreationDate", ""), info.get("/ModDate", "")
-        software = (info.get("/Producer", "") + " / " + info.get("/Creator", "")).strip(" /")
-        if modified and modified != created:
-            out.append(("meta", _h(f"{created}|{modified}|{software}"), f"{name}: saved {modified} with {software}"[:200]))
+            history.append(f"save {i + 1} on {_when(pmeta[2]) or '(no time stamp)'} with {pmeta[3] or 'unknown software'}")
+        if any_filled:                       # an unfilled blank form is the same for everyone
+            out.append(("file", _h(data), f"{name} ({len(data):,} bytes)"))
+        for k, v in _ids(rd).items():
+            if fillable and (k not in ("save_id", "xmp_instance") or (k, v) in template_ids):
+                continue                     # IDs the IRS file already had are not the student's
+            out.append((k, v, name))
+        mkey, created, modified, software = _meta(rd)
+        if modified and modified != created and mkey not in template_meta:
+            out.append(("meta", _h(mkey), f"{name}: last saved {_when(modified)} with {software}"[:200]))
             dt = _pdf_date(modified)
             if dt:
                 out.append(("saved_at", dt.strftime("%Y-%m-%dT%H:%M:%S"), name))
-        author = info.get("/Author", "").strip()
+        if history:
+            out.append(("history", _h(name + "|" + "|".join(history)),
+                        (f"{name}: " + "; ".join(history[-3:]))[:300]))
+        try:
+            author = str((rd.metadata or {}).get("/Author", "")).strip()
+        except Exception:
+            author = ""
         if author and not fillable:
             out.append(("author", author[:120], f"{name}: author '{author[:60]}'"))
     if fillable and hasattr(ret, "copies"):
@@ -258,6 +369,8 @@ def analyse(evals, fps, mistakes, roster=None):
     pair_pts = defaultdict(lambda: defaultdict(float))      # (case, a, b) -> kind -> points
     pair_txt = defaultdict(dict)                             # (case, a, b) -> kind -> evidence text
     trainer_hits = defaultdict(dict)                         # (case, sid) -> kind -> text
+    pair_ev = defaultdict(list)                              # (case, a, b) -> evidence rows
+    history = defaultdict(list)                              # (case, sid) -> save-history lines
 
     # ---- fingerprints
     groups = defaultdict(lambda: defaultdict(set))           # (case, kind, value) -> students; details
@@ -271,6 +384,9 @@ def analyse(evals, fps, mistakes, roster=None):
             continue
         if (sid, cid) not in ev:
             continue
+        if kind == "history":
+            history[(cid, sid)].append(f.get("detail") or "")
+            continue
         if kind == "saved_at":
             try:
                 times[cid].append((datetime.fromisoformat(val), sid))
@@ -279,7 +395,35 @@ def analyse(evals, fps, mistakes, roster=None):
             continue
         groups[(cid, kind, val)]["s"].add(sid)
         details[(cid, kind, val, sid)] = f.get("detail") or ""
+    # ---- the mock's own dates: most files are saved on the day of the mock. A file whose last save is far
+    # from that (e.g. the IRS's release date, because the student's PDF program never updated it) still
+    # carries the IRS's IDs and time stamps, which are the same for everyone: not evidence.
+    file_time = {}
+    for f in fps:
+        if f["kind"] == "saved_at" and f["student_id"] != TRAINER:
+            try:
+                file_time[(f["case_id"], f["student_id"], f.get("detail") or "")] = datetime.fromisoformat(f["value"])
+            except ValueError:
+                pass
+    centre = {}
+    for cid in {c for c, _, _ in file_time}:
+        ts = sorted(t for (c, _, _), t in file_time.items() if c == cid)
+        centre[cid] = ts[len(ts) // 2]
+
+    def in_window(cid, t):
+        return cid in centre and abs((t - centre[cid]).total_seconds()) <= EXAM_WINDOW_DAYS * 86400
+
+    def own_save(cid, sid, detail):
+        fname = (detail or "").split(": last saved")[0].split(": saved ")[0]
+        t = file_time.get((cid, sid, fname))
+        return t is not None and in_window(cid, t)
+    times = {cid: [(t, sid) for t, sid in lst if in_window(cid, t)] for cid, lst in times.items()}
     for (cid, kind, val), g in groups.items():
+        n = len(by_case[cid])
+        if kind in FILE_KINDS and kind not in ("file", "filled") and (val in IRS_FORM_IDS or len(g["s"]) > max(6, n * 0.05)):
+            continue                                   # the blank form's own IDs / time stamps
+        if kind in ("save_id", "xmp_instance", "doc_id", "xmp_document", "meta"):
+            g["s"] = {sid for sid in g["s"] if own_save(cid, sid, details.get((cid, kind, val, sid)))}
         studs = sorted(g["s"])
         n = len(by_case[cid])
         if (kind, val) in trainer_vals[cid]:
@@ -289,15 +433,27 @@ def analyse(evals, fps, mistakes, roster=None):
             continue                                          # template value or trainer leak: not pair evidence
         if len(studs) < 2 or kind not in SIGNALS:
             continue
-        common_cut = max(5, n * 0.5) if kind in ("filled", "file") else max(3, n / 3)
-        if kind != "file" and len(studs) > common_cut:
-            continue                                           # shared by too many: template / normal habit
+        if kind in FILE_KINDS:
+            common_cut = max(6, n * 0.05)      # copying passes a file to a few people, not to a fifth of a class
+        else:
+            common_cut = max(3, n / 3)
+        if len(studs) > common_cut:
+            continue                           # shared by too many: the blank form's own values / a normal habit
         pts, text = SIGNALS[kind]
         for i, a in enumerate(studs):
             for b in studs[i + 1:]:
                 k = (cid, a, b)
                 pair_pts[k][kind] = pts
                 pair_txt[k][kind] = text
+                if kind == "file":
+                    shown_v = f"Identical file - SHA-256 starts {val[:16]}"
+                elif kind in ("save_id", "xmp_instance", "doc_id", "xmp_document"):
+                    shown_v = f"ID {str(val)[-16:]}"
+                else:
+                    shown_v = ""
+                pair_ev[k].append({"kind": kind, "Signal": text, "Points": pts, "Value": shown_v,
+                                   "Student A": details.get((cid, kind, val, a), ""),
+                                   "Student B": details.get((cid, kind, val, b), "")})
     # ---- saved close together
     for cid, lst in times.items():
         lst.sort()
@@ -311,6 +467,11 @@ def analyse(evals, fps, mistakes, roster=None):
                 if "close_save" not in pair_pts[k]:
                     pair_pts[k]["close_save"] = CLOSE_SAVE_POINTS
                     pair_txt[k]["close_save"] = f"Saved within {int(abs((u - t).total_seconds()))} seconds of each other"
+                    ta, tb = (t, u) if a == x else (u, t)
+                    pair_ev[k].append({"kind": "close_save", "Signal": pair_txt[k]["close_save"],
+                                       "Points": CLOSE_SAVE_POINTS, "Value": "",
+                                       "Student A": f"saved {ta:%d %b %Y %H:%M:%S}",
+                                       "Student B": f"saved {tb:%d %b %Y %H:%M:%S}"})
     # ---- shared wrong answers (rarity weighted)
     wrong = defaultdict(set)
     shown = {}
@@ -325,16 +486,22 @@ def analyse(evals, fps, mistakes, roster=None):
     shared = defaultdict(list)
     for key, studs in wrong.items():
         cid, n = key[0], len(by_case[key[0]])
-        if len(studs) < 2 or len(studs) > max(6, n * 0.2):
+        if len(studs) < 2 or len(studs) > max(3, n * 0.02):
             continue                                           # common misconception, not evidence
         w = 1.0 / (len(studs) - 1)
         ss_ = sorted(studs)
         for i, a in enumerate(ss_):
             for b in ss_[i + 1:]:
                 shared[(cid, a, b)].append((w, shown[key]))
+                pair_ev[(cid, a, b)].append({"kind": "wrong", "Signal": "Same wrong entry", "Points": None,
+                                             "Value": shown[key], "Student A": shown[key], "Student B": shown[key],
+                                             "Note": f"made by {len(studs)} of {n} students"})
     for k, items in shared.items():
         wsum = sum(w for w, _ in items)
-        pair_pts[k]["wrong"] = min(70.0, round(20 * wsum, 1))
+        pair_pts[k]["wrong"] = min(WRONG_MAX, round(12 * wsum, 1))
+        for e in pair_ev[k]:
+            if e["kind"] == "wrong":
+                e["Points"] = pair_pts[k]["wrong"]
         ex = "; ".join(t for _, t in sorted(items, key=lambda x: -x[0])[:3])
         pair_txt[k]["wrong"] = f"{len(items)} identical wrong entr{'y' if len(items) == 1 else 'ies'} ({ex})"
 
@@ -359,6 +526,29 @@ def analyse(evals, fps, mistakes, roster=None):
                                         "Name B", "Batch B", "Evidence"])
     if not pairs.empty:
         pairs = pairs.sort_values(["Score", "Case", "Student A"], ascending=[False, True, True]).reset_index(drop=True)
+
+    # ---- evidence rows for every pair that is flagged
+    erows = []
+    for _, r in pairs.iterrows() if not pairs.empty else []:
+        k = (r["Case"], r["Student A"], r["Student B"])
+        kept = set(pair_pts[k])
+        for e in pair_ev[k]:
+            if e["kind"] not in kept:
+                continue
+            erows.append({"Case": r["Case"], "Student A": r["Student A"], "Student B": r["Student B"],
+                          "Score": r["Score"], "Signal": e["Signal"], "Points": e["Points"],
+                          "Value": e.get("Value", ""), "Student A evidence": e["Student A"],
+                          "Student B evidence": e["Student B"], "Note": e.get("Note", ""),
+                          "What it means": WHY.get(e["kind"], "")})
+        for who, sid in (("Student A", r["Student A"]), ("Student B", r["Student B"])):
+            for h in history.get((r["Case"], sid), [])[:12]:
+                erows.append({"Case": r["Case"], "Student A": r["Student A"], "Student B": r["Student B"],
+                              "Score": r["Score"], "Signal": "Save history", "Points": 0, "Value": "",
+                              "Student A evidence": h if who == "Student A" else "",
+                              "Student B evidence": h if who == "Student B" else "", "Note": "",
+                              "What it means": "When and with which program each file was saved (context)."})
+    evidence = pd.DataFrame(erows, columns=["Case", "Student A", "Student B", "Score", "Signal", "Points", "Value",
+                                            "Student A evidence", "Student B evidence", "Note", "What it means"])
 
     # ---- trainer file
     trows = []
@@ -445,6 +635,7 @@ def analyse(evals, fps, mistakes, roster=None):
     batches = pd.DataFrame(brows, columns=["Batch", "Students", "Very likely copied", "Likely copied", "Review",
                                            "% of students flagged (likely or worse)"])
     return {"pairs": pairs, "trainer": trainer, "groups": groups_df, "students": students, "batches": batches,
+            "evidence": evidence, "n_returns": {c: len(v) for c, v in by_case.items()},
             "id_checks": id_checks(evals, roster or [])}
 
 
