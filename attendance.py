@@ -239,6 +239,7 @@ def match_rows(rows, roster, aliases=None):
     out = []
     for r in rows:
         r = dict(r)
+        r["report_id"] = _sid(r.get("student_id"))          # kept: links a not-on-roster attendee to their ID
         hit, how = None, ""
         if aliases.get(alias_key(r)) in by_id:
             hit, how = by_id[aliases[alias_key(r)]], "linked by hand"
@@ -290,6 +291,92 @@ def session_records(session_date, rows, roster):
                          "status": ABSENT, "pct": None, "matched_by": "not in report", "source_name": "",
                          "source_email": ""})
     return recs, unmatched
+
+
+# ------------------------------------------------------------------ attendees who are not on the roster
+def outside_records(session_date, unmatched):
+    """Unmatched report rows -> records for the not-on-roster attendance table (one per person per date; the best
+    status wins if a person appears twice). record: {session_date, person_key, batch, status, pct, source_name,
+    source_email, report_id}."""
+    d = session_date.isoformat() if isinstance(session_date, (date, datetime)) else str(session_date)
+    rank = {PRESENT: 2, BELOW: 1, ABSENT: 0}
+    out = {}
+    for r in unmatched:
+        k = alias_key(r)
+        if not k or k == "name:":
+            continue
+        rec = {"session_date": d, "person_key": k, "batch": str(r.get("batch") or "").strip(),
+               "status": r.get("status") or PRESENT, "pct": r.get("pct"), "source_name": r.get("name") or "",
+               "source_email": r.get("email") or "", "report_id": r.get("report_id") or ""}
+        if k not in out or rank.get(rec["status"], 0) > rank.get(out[k]["status"], 0):
+            out[k] = rec
+    return list(out.values())
+
+
+def report_batches(rows):
+    """Batch names as they appear in a report (used to replace a date's records batch by batch)."""
+    return sorted({str(r.get("batch") or "").strip() for r in rows})
+
+
+def outside_id(rec, links):
+    """Employee ID of a not-on-roster attendance record: a saved link, else the ID printed in the report."""
+    return _sid((links or {}).get(rec["person_key"]) or rec.get("report_id"))
+
+
+def classes_held(roster_att, outside_att):
+    """{batch_key: set of class dates} from everything saved, so a batch's classes count once."""
+    held = {}
+    for r in list(roster_att or []) + list(outside_att or []):
+        if r.get("batch"):
+            held.setdefault(batch_key(r["batch"]), set()).add(str(r["session_date"]))
+    return held
+
+
+def outside_summary(outside_att, links, roster_att=(), roster_ids=()):
+    """Class attendance per Employee ID for people not on the roster.
+    Returns (by_id, unlinked):
+      by_id    {student_id: {"Classes attended", "Left early", "Classes held", "Attendance %", "Batch", "Email",
+                             "Name"}}  - 'attended' = 80%+ of the session (Deloitte's rule)
+      unlinked [{"person_key", "Name in report", "Email", "Batch", "Classes attended", "Left early",
+                 "Last class"}] - attendees with no Employee ID yet, most classes first."""
+    known = {_sid(x) for x in roster_ids}
+    held = classes_held(roster_att, outside_att)
+    groups, loose = {}, {}
+    for r in outside_att or []:
+        sid = outside_id(r, links)
+        if sid in known:
+            continue                                        # on the roster now; their rows move on next save
+        (groups.setdefault(sid, []) if sid else loose.setdefault(r["person_key"], [])).append(r)
+
+    def counts(rs):
+        best = {}
+        rank = {PRESENT: 2, BELOW: 1, ABSENT: 0}
+        for r in rs:
+            d = str(r["session_date"])
+            if d not in best or rank.get(r["status"], 0) > rank.get(best[d]["status"], 0):
+                best[d] = r
+        att = sum(1 for r in best.values() if r["status"] == PRESENT)
+        below = sum(1 for r in best.values() if r["status"] == BELOW)
+        last = max(rs, key=lambda r: str(r["session_date"]))
+        return best, att, below, last
+
+    by_id = {}
+    for sid, rs in groups.items():
+        best, att, below, last = counts(rs)
+        bk = batch_key(last.get("batch"))
+        dates = set(held.get(bk, set())) | set(best)
+        by_id[sid] = {"Classes attended": att, "Left early": below, "Classes held": len(dates),
+                      "Attendance %": round(100 * att / len(dates), 1) if dates else None,
+                      "Batch": last.get("batch") or "", "Email": last.get("source_email") or "",
+                      "Name": last.get("source_name") or ""}
+    unlinked = []
+    for k, rs in loose.items():
+        _, att, below, last = counts(rs)
+        unlinked.append({"person_key": k, "Name in report": last.get("source_name") or "",
+                         "Email": last.get("source_email") or "", "Batch": last.get("batch") or "",
+                         "Classes attended": att, "Left early": below, "Last class": str(last["session_date"])})
+    unlinked.sort(key=lambda u: (-u["Classes attended"], u["Name in report"].lower()))
+    return by_id, unlinked
 
 
 # ------------------------------------------------------------------ the learner tracker

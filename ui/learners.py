@@ -2,6 +2,8 @@
 
 Replaces the old Final results, Batch detail → Students, Learner tracker and Find a report screens."""
 import hashlib
+import json
+import re
 
 import pandas as pd
 import streamlit as st
@@ -11,7 +13,7 @@ from grader_core import summarise
 from metrics import rebuild_rows
 from report_pdf import build_report
 from ui.core import (admin_ok, course, ctx, data, excel_download, global_filters, header, metrics, needs_db,
-                     outsiders, parse_key, pct, report_name, ss, stamp)
+                     outsiders, parse_key, pct, report_name, ss, staff_name, stamp)
 
 BASE_COLS = ["Student ID", "Name", "Batch", "Readiness", "Flags", "Attendance %", "Mocks evaluated", "Mocks due",
              "MCQ tests taken", "Marks so far", "% of possible so far"]
@@ -134,20 +136,117 @@ def _add_to_roster(sid, name):
             if not nm.strip():
                 st.error("Enter the learner's name.")
             else:
-                ctx.db.upsert_students([(sid, nm.strip(), batch, em.strip().lower() if "@" in em else "")])
+                email = em.strip().lower() if "@" in em else ""
+                ctx.db.upsert_students([(sid, nm.strip(), batch, email)])
+                moved = _move_attendance_to_roster(sid, extra_keys=[email])
+                if moved:
+                    st.toast(f"{moved} class attendance record(s) moved to the roster")
                 ss.lr_scope_next = "roster"          # applied before the switch is drawn on the next run
                 st.toast(f"{sid} added to {batch}")
+                st.rerun()
+
+
+def _keys_of(sid):
+    """Attendance person_keys that belong to Employee ID sid (saved links, or the ID printed in the report)."""
+    from attendance import outside_id
+    links = data.outside_links
+    return sorted({r["person_key"] for r in data.outside_attendance if outside_id(r, links) == sid})
+
+
+def _move_attendance_to_roster(sid, extra_keys=()):
+    """sid has joined the roster: move their not-on-roster class attendance across and remember their report
+    email/name so future attendance reports match them."""
+    keys = sorted(set(_keys_of(sid)) | {k for k in extra_keys if k})
+    if not keys:
+        return 0
+    aliases = data.setting_json("attendance_aliases")
+    aliases.update({k: sid for k in keys})
+    links = {k: v for k, v in data.outside_links.items() if k not in keys}
+    ctx.db.save_settings({"attendance_aliases": json.dumps(aliases), "outside_links": json.dumps(links)})
+    for k in ("settings", "attendance", "outside_attendance", "outsiders"):
+        ctx.cache.pop(k, None)                        # the next call (or the rerun) reads the saved values
+    return ctx.db.adopt_outside_attendance(sid, keys, staff_name())
+
+
+def _link_attendees(df):
+    """Class attendees who are not on the roster and have no Employee ID yet: type it in once, it is remembered."""
+    from attendance import name_key
+    unlinked = ctx.cache.get("outsiders_unlinked") or []
+    if not unlinked:
+        return
+    with st.expander(f"Class attendees without an Employee ID ({len(unlinked)})", icon=":material/link:",
+                     expanded=df.empty):
+        st.caption("These people joined classes but are not on the roster, and the attendance report has no "
+                   "Employee ID for them. Type the **Employee ID** they use for their mock-return folders – their "
+                   "classes then show next to their mock returns. If the ID is on the roster, their attendance moves "
+                   "to the roster. Suggestions come from names on marked returns; check them.")
+        by_name = {}
+        for sid_, nm_ in zip(df["Student ID"], df["Name"]):
+            if name_key(nm_):
+                by_name.setdefault(name_key(nm_), []).append(sid_)
+        for x in data.students:
+            if name_key(x.get("name")):
+                by_name.setdefault(name_key(x["name"]), []).append(x["student_id"])
+        um = pd.DataFrame([{**{k: u[k] for k in ("Name in report", "Email", "Batch", "Classes attended",
+                                                  "Left early", "Last class")},
+                            "Employee ID": (lambda c: c[0] if len(c) == 1 else "")(
+                                by_name.get(name_key(u["Name in report"]), []))} for u in unlinked])
+        ed = st.data_editor(um, hide_index=True, use_container_width=True, key="or_link_ed",
+                            disabled=[c for c in um.columns if c != "Employee ID"],
+                            column_config={"Employee ID": st.column_config.TextColumn(
+                                help="The ID used in their mock-return folder names (e.g. 164246)")})
+        if st.button("Save links", type="primary", key="or_link_save"):
+            links, roster_ids, bad, to_roster = dict(data.outside_links), set(data.roster), [], {}
+            for u, v in zip(unlinked, ed["Employee ID"]):
+                v = re.sub(r"\.0$", "", str(v or "").strip().upper())
+                if not v or v == "NAN":
+                    continue
+                if not re.fullmatch(r"[A-Z0-9-]+", v):
+                    bad.append(f"{u['Name in report']}: '{v}'")
+                    continue
+                if v in roster_ids:
+                    to_roster.setdefault(v, []).append(u["person_key"])
+                else:
+                    links[u["person_key"]] = v
+            ctx.db.save_settings({"outside_links": json.dumps(links)})
+            ctx.cache.pop("settings", None)
+            moved = sum(_move_attendance_to_roster(v, ks) for v, ks in to_roster.items())
+            if bad:
+                st.error("Not saved (an Employee ID is letters/digits only): " + "; ".join(bad))
+            st.toast("Links saved" + (f"; {moved} record(s) moved to roster learners" if moved else ""))
+            if not bad:
+                st.rerun()
+
+
+def _attendance_links(sid):
+    """Which attendance-report entries count for this learner; a wrong link can be removed."""
+    links, keys = data.outside_links, set(_keys_of(sid))
+    mine = [r for r in data.outside_attendance if r["person_key"] in keys]
+    if not mine:
+        return
+    per = {}
+    for r in mine:
+        per.setdefault(r["person_key"], r)
+    with st.expander(f"Class attendance taken from ({len(per)})", icon=":material/how_to_reg:"):
+        for k, r in per.items():
+            c1, c2 = st.columns([4, 1])
+            c1.write(f"{r['source_name'] or '–'} · {r['source_email'] or 'no email'} · {r['batch'] or ''}"
+                     + ("" if k in links else " · ID from the report"))
+            if k in links and c2.button("Unlink", key=f"or_unlink_{sid}_{k}"):
+                ctx.db.save_settings({"outside_links": json.dumps({a: b for a, b in links.items() if a != k})})
                 st.rerun()
 
 
 def _outsiders():
     from offroster import CONSISTENT, IRREGULAR, LEVELS, LOW_SCORES
     df = outsiders()
-    st.caption(f"Learners whose returns were marked but who are not on the roster. Deloitte may take on those who "
-               f"are consistent: **{CONSISTENT}** = submitted at least {data.off_min_rate:g}% of the mock returns held "
-               f"so far and averaged {data.off_min_avg:g}% or more (change under Setup → Settings).")
+    st.caption(f"Learners who are not on the roster but whose returns were marked or who attend classes. Deloitte "
+               f"may take on those who are consistent: **{CONSISTENT}** = submitted at least {data.off_min_rate:g}% "
+               f"of the mock returns held so far and averaged {data.off_min_avg:g}% or more (change under Setup → "
+               f"Settings). Classes attended = 80%+ of the session, out of the classes held for their batch.")
+    _link_attendees(df)
     if df.empty:
-        st.success("Everyone whose return was marked is on the roster.")
+        st.success("Everyone whose return was marked or who attends classes is on the roster.")
         return
     cnt = df["Consistency"].value_counts()
     metrics([("Tracked", len(df)), (CONSISTENT, int(cnt.get(CONSISTENT, 0))),
@@ -162,6 +261,8 @@ def _outsiders():
                       key="or_table",
                       column_config={"Submission rate %": st.column_config.ProgressColumn(
                           format="%.0f%%", min_value=0, max_value=100),
+                          "Attendance %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
+                                                                          max_value=100),
                           "Average score %": st.column_config.NumberColumn(format="%.1f"),
                           "Latest score %": st.column_config.NumberColumn(format="%.1f")})
     c1, c2 = st.columns([3, 1])
@@ -181,7 +282,10 @@ def _outsiders():
                 f"<span class='pill'>{r['Trend']}</span>", unsafe_allow_html=True)
     metrics([("Mocks submitted", f"{r['Mocks submitted']} / {r['Mocks held']}"),
              ("On time", int(r["On time"])), ("Average score", pct(r["Average score %"])),
-             ("Latest score", pct(r["Latest score %"])), ("MCQ tests", int(r["MCQ tests taken"]))])
+             ("Latest score", pct(r["Latest score %"])), ("MCQ tests", int(r["MCQ tests taken"])),
+             ("Classes attended", f"{int(r['Classes attended'])} / {int(r['Classes held'])}"
+              if pd.notna(r["Classes attended"]) else "–")])
+    _attendance_links(sid)
     _mocks_and_report(sid, ctx.cache.get("outsiders_improper", pd.DataFrame(columns=["Student ID", "Case"])))
     _add_to_roster(sid, r["Name"])
 

@@ -157,6 +157,20 @@ MIGRATIONS = [
             uploaded_by TEXT,
             PRIMARY KEY (session_date, student_id))""",
          "CREATE INDEX IF NOT EXISTS ix_att_student ON attendance (student_id)"]),
+    # class attendance of people in the report who are not on the roster, kept apart so batch results are not
+    # touched; person_key is their email (or name), linked to an Employee ID under Learners -> Not on roster
+    (7, ["""CREATE TABLE IF NOT EXISTS attendance_outside (
+            session_date TEXT NOT NULL,
+            person_key TEXT NOT NULL,
+            batch TEXT,
+            status TEXT,
+            pct REAL,
+            source_name TEXT,
+            source_email TEXT,
+            report_id TEXT,
+            uploaded_at TEXT,
+            uploaded_by TEXT,
+            PRIMARY KEY (session_date, person_key))"""]),
 ]
 SCHEMA_VERSION = MIGRATIONS[-1][0]
 TRANSIENT = ("OperationalError", "InterfaceError", "PoolTimeout", "ConnectionTimeout")
@@ -377,7 +391,63 @@ class DB:
                          "ORDER BY session_date")
 
     def erase_attendance(self, session_date):
-        self.run("DELETE FROM attendance WHERE session_date = ?", (session_date,))
+        def f(c):
+            c.execute("DELETE FROM attendance WHERE session_date = ?", (session_date,))
+            c.execute("DELETE FROM attendance_outside WHERE session_date = ?", (session_date,))
+        self.tx(f)
+
+    def save_outside_attendance(self, session_date, batches, recs, by):
+        """Replace the not-on-roster attendance of one class date for the report's batches with recs
+        (attendance.outside_records output)."""
+        t = now()
+
+        def f(c):
+            for b in sorted(set(batches)):
+                c.execute("DELETE FROM attendance_outside WHERE session_date = ? AND batch = ?", (session_date, b))
+            for r in recs:
+                c.execute("""INSERT INTO attendance_outside (session_date, person_key, batch, status, pct,
+                             source_name, source_email, report_id, uploaded_at, uploaded_by)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT (session_date, person_key) DO UPDATE SET batch = excluded.batch,
+                             status = excluded.status, pct = excluded.pct, source_name = excluded.source_name,
+                             source_email = excluded.source_email, report_id = excluded.report_id,
+                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by""",
+                          (session_date, r["person_key"], r["batch"], r["status"], r.get("pct"),
+                           r.get("source_name"), r.get("source_email"), r.get("report_id"), t, by))
+            return len(recs)
+        return self.tx(f)
+
+    def outside_attendance(self):
+        return self.rows("SELECT session_date, person_key, batch, status, pct, source_name, source_email, report_id "
+                         "FROM attendance_outside ORDER BY session_date, person_key")
+
+    def adopt_outside_attendance(self, sid, person_keys, by):
+        """Move the not-on-roster attendance of person_keys to roster learner sid (after they join the roster).
+        An existing 'Absent' for the same date is replaced; any other existing record is kept."""
+        keys = sorted({k for k in person_keys if k})
+        if not keys:
+            return 0
+        t = now()
+
+        def f(c):
+            r = c.fetch("SELECT batch FROM students WHERE student_id = ?", (sid,))
+            batch = (r[0]["batch"] if r else "") or ""
+            marks = ", ".join("?" for _ in keys)
+            rows = c.fetch(f"SELECT * FROM attendance_outside WHERE person_key IN ({marks})", tuple(keys))
+            for x in rows:
+                c.execute("""INSERT INTO attendance (session_date, student_id, batch, status, pct, matched_by,
+                             source_name, source_email, uploaded_at, uploaded_by)
+                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT (session_date, student_id) DO UPDATE SET status = excluded.status,
+                             pct = excluded.pct, matched_by = excluded.matched_by,
+                             source_name = excluded.source_name, source_email = excluded.source_email,
+                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by
+                             WHERE attendance.status = 'Absent'""",
+                          (x["session_date"], sid, batch, x["status"], x["pct"], "linked by hand",
+                           x["source_name"], x["source_email"], t, by))
+            c.execute(f"DELETE FROM attendance_outside WHERE person_key IN ({marks})", tuple(keys))
+            return len(rows)
+        return self.tx(f)
 
     def student(self, sid):
         r = self.rows("SELECT student_id, name, batch, email FROM students WHERE student_id = ?", (sid,))
@@ -732,7 +802,8 @@ class DB:
 
     def erase_all(self):
         def f(c):
-            for t in ("mistakes", "fingerprints", "submission_log", "mcq_scores", "attendance", "evaluations",
+            for t in ("mistakes", "fingerprints", "submission_log", "mcq_scores", "attendance", "attendance_outside",
+                      "evaluations",
                       "students", "cases", "eval_runs"):
                 c.execute(f"DELETE FROM {t}")
         self.tx(f)

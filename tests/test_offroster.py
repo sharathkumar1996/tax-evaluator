@@ -39,3 +39,16 @@ def test_mock_held_only_once_evaluated_and_names_improper_mcq():
 
 def test_empty():
     assert candidates([], [], ["M01"]).empty
+
+
+def test_attendance_columns_and_attendance_only_learners():
+    att = {"X1": {"Classes attended": 4, "Classes held": 5, "Attendance %": 80.0, "Name": "Xavier"},
+           "X9": {"Classes attended": 3, "Classes held": 5, "Attendance %": 60.0, "Name": "Nine"},
+           "R1": {"Classes attended": 5, "Classes held": 5, "Attendance %": 100.0}}          # on roster - ignored
+    df = candidates(EVS, ["R1"], ["M01", "M02", "M03"], attendance=att).set_index("Student ID")
+    assert "R1" not in df.index
+    assert df.loc["X1", "Classes attended"] == 4 and df.loc["X1", "Name"] == "Xavier"
+    x9 = df.loc["X9"]
+    assert x9["Mocks submitted"] == 0 and x9["Consistency"] == IRREGULAR and x9["Attendance %"] == 60.0
+    assert x9["Mocks missed"] == "M01, M02, M03" and pd.isna(x9["Average score %"])
+    assert pd.isna(df.loc["X2", "Classes attended"])                  # no attendance known

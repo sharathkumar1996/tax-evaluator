@@ -51,7 +51,9 @@ Needs urgent attention. Limits are under **Setup → Settings**.
 ### Attendance
 Upload Rajashekhar's daily report under **Setup → Attendance**. 80%+ of the session = Present, left early = Below 80%
 (not counted), not in the report = Absent. Learners are matched by Deloitte email, then name; link anyone unmatched
-once and it is remembered.
+once and it is remembered. People in the report who are **not on the roster** are kept separately (they never affect
+batch results): under **Learners → Not on roster**, type each one's Employee ID once and their classes show next to
+their mock returns. When they are added to the roster, their classes move across with them.
 
 ### Integrity (Insights → Integrity)
 Compares returns of the same mock: identical files, files saved over another learner's work, the same hidden save

@@ -179,3 +179,44 @@ def test_programme_report_for_deloitte_has_the_big_picture_and_no_integrity():
     assert "Programme Progress Report" in text and "Needs urgent attention" in text
     assert "164003" not in text and "Where we need" not in text   # big picture only: no names, no asks
     assert "integrity" not in text.lower() and "copied" not in text.lower() and "At risk" not in text
+
+
+# ------------------------------------------------------------------ attendees who are not on the roster
+from attendance import outside_records, outside_summary, report_batches  # noqa: E402
+
+
+def _row(name, email, batch, status="Present", sid=""):
+    return {"name": name, "email": email, "batch": batch, "status": status, "pct": 90.0, "student_id": sid}
+
+
+def test_unmatched_attendees_become_outside_records_with_report_id():
+    roster = [{"student_id": "164001", "name": "Asha Rao", "batch": "Batch-1", "email": "asha.ext@deloitte.com"}]
+    rows = [_row("Asha Rao", "asha.ext@deloitte.com", "Batch 1"),
+            _row("Guest One", "guest1.ext@deloitte.com", "Batch 1", sid="164999"),
+            _row("Guest One", "guest1.ext@deloitte.com", "Batch 1", status="Below 80%"),   # joined twice
+            _row("No Mail", "", "Batch 1", status="Below 80%")]
+    recs, unmatched = session_records("2026-12-01", match_rows(rows, roster), roster)
+    assert [r["student_id"] for r in recs] == ["164001"]            # roster records untouched
+    out = {r["person_key"]: r for r in outside_records("2026-12-01", unmatched)}
+    assert set(out) == {"guest1.ext@deloitte.com", "name:mail no"}
+    g = out["guest1.ext@deloitte.com"]
+    assert g["status"] == "Present" and g["report_id"] == "164999" and g["batch"] == "Batch 1"
+    assert report_batches(rows) == ["Batch 1"]
+
+
+def test_outside_summary_links_counts_and_classes_held():
+    roster_att = [{"session_date": d, "student_id": "164001", "batch": "Batch-1", "status": "Present"}
+                  for d in ("2026-11-28", "2026-11-29", "2026-12-01")]
+    o = [{"session_date": "2026-11-29", "person_key": "g@x.com", "batch": "Batch 1", "status": "Present",
+          "source_name": "Guest", "source_email": "g@x.com", "report_id": ""},
+         {"session_date": "2026-12-01", "person_key": "g@x.com", "batch": "Batch 1", "status": "Below 80%",
+          "source_name": "Guest", "source_email": "g@x.com", "report_id": ""},
+         {"session_date": "2026-12-01", "person_key": "h@x.com", "batch": "Batch 1", "status": "Present",
+          "source_name": "Hari", "source_email": "h@x.com", "report_id": ""},
+         {"session_date": "2026-12-01", "person_key": "r@x.com", "batch": "Batch 1", "status": "Present",
+          "source_name": "On Roster Now", "source_email": "r@x.com", "report_id": "164001"}]
+    by_id, unlinked = outside_summary(o, {"g@x.com": "164777"}, roster_att, ["164001"])
+    assert set(by_id) == {"164777"}                                  # the roster learner's row is not counted
+    g = by_id["164777"]
+    assert (g["Classes attended"], g["Left early"], g["Classes held"], g["Attendance %"]) == (1, 1, 3, 33.3)
+    assert [u["Email"] for u in unlinked] == ["h@x.com"] and unlinked[0]["Classes attended"] == 1

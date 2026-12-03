@@ -157,19 +157,25 @@ def _cases():
 
 # ------------------------------------------------------------------ attendance
 def _attendance():
-    from attendance import (ABSENT, BELOW, PRESENT, AttendanceError, alias_key, match_rows, read_reports,
-                            session_records)
+    from attendance import (ABSENT, BELOW, PRESENT, AttendanceError, alias_key, match_rows, outside_records,
+                            read_reports, report_batches, session_records)
     roster_all = data.students
     if not roster_all:
         st.info("Add the roster first (with the Email column, so attendance can be matched).")
         return
     st.caption("Upload Rajashekhar's daily report (*Deloitte-Form1040-Attendance-80pct-<date>.xlsx*), one or more days "
                "at once. 80%+ of the session = Present; left early = Below 80%; on the roster but not in the report = "
-               "Absent. Uploading a date again replaces it.")
+               "Absent. People in the report who are not on the roster are kept too – link them to their Employee ID "
+               "under **Learners → Not on roster**. Uploading a date again replaces it.")
     aliases = data.setting_json("attendance_aliases")
     files = st.file_uploader("Attendance reports", type=["xlsx", "csv"], accept_multiple_files=True,
                              key=f"att_files{ss.get('att_n', 0)}", label_visibility="collapsed")
     done_dates = {r["session_date"] for r in ctx.db.attendance_dates()}
+
+    def save_date(ds_, rows_, recs_, unmatched_):
+        n_ = ctx.db.save_attendance(ds_, recs_, staff_name())
+        ctx.db.save_outside_attendance(ds_, report_batches(rows_), outside_records(ds_, unmatched_), staff_name())
+        return n_
     id_opts = [""] + [f"{x['student_id']} - {x['name'] or ''} ({x['batch'] or ''})" for x in roster_all]
     parsed = []
     for f in files or []:
@@ -184,8 +190,8 @@ def _attendance():
     if len(parsed) > 1 and st.button(f"Save all {len(parsed)} dates", type="primary", key="att_save_all"):
         n_all = 0
         for _, d0, rows in parsed:
-            recs_, _ = session_records(d0.isoformat(), match_rows(rows, roster_all, aliases), roster_all)
-            n_all += ctx.db.save_attendance(d0.isoformat(), recs_, staff_name())
+            recs_, um_ = session_records(d0.isoformat(), match_rows(rows, roster_all, aliases), roster_all)
+            n_all += save_date(d0.isoformat(), rows, recs_, um_)
         st.toast(f"Saved {n_all} records for {len(parsed)} dates")
     for label, d0, rows in parsed:
         with st.expander(label, expanded=len(parsed) == 1):
@@ -195,12 +201,14 @@ def _attendance():
             cnt = pd.Series([r["status"] for r in recs]).value_counts()
             metrics([("In the report", len(rows)), (PRESENT, int(cnt.get(PRESENT, 0))),
                      (BELOW, int(cnt.get(BELOW, 0))), (ABSENT, int(cnt.get(ABSENT, 0))),
-                     ("Not matched", len(unmatched))])
+                     ("Not on roster", len(unmatched))])
             if ds in done_dates:
                 st.caption(f"{d:%d %b %Y} is already saved – saving replaces it for the batches in this file.")
             links = {}
             if unmatched:
-                st.caption("Link anyone who is a learner (the link is remembered); leave the rest blank.")
+                st.caption("Not matched to the roster. If someone **is** on the roster (e.g. a different email), link "
+                           "them here – the link is remembered. Leave the rest blank: they are saved as **not on "
+                           "the roster** and tracked under Learners → Not on roster.")
                 um = pd.DataFrame([{"Batch": r["batch"], "Name in report": r["name"], "Email": r["email"],
                                     "Status": r["status"], "Link to roster learner": ""} for r in unmatched])
                 ed = st.data_editor(um, hide_index=True, use_container_width=True, key=f"att_um_{label}",
@@ -214,8 +222,8 @@ def _attendance():
                 if links:
                     aliases.update(links)
                     ctx.db.save_settings({"attendance_aliases": json.dumps(aliases)})
-                    recs, _ = session_records(ds, match_rows(rows, roster_all, aliases), roster_all)
-                n = ctx.db.save_attendance(ds, recs, staff_name())
+                    recs, unmatched = session_records(ds, match_rows(rows, roster_all, aliases), roster_all)
+                n = save_date(ds, rows, recs, unmatched)
                 st.toast(f"Saved {n} records for {d:%d %b %Y}")
     saved = ctx.db.attendance_dates()
     if saved:

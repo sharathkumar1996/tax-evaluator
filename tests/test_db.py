@@ -172,3 +172,27 @@ def test_roster_email_and_class_attendance(db):
     assert [a["student_id"] for a in db.attendance()] == ["S1"]
     db.erase_attendance("2026-11-18")
     assert db.attendance() == []
+
+
+def test_outside_attendance_saved_apart_and_moved_when_joining_roster(db):
+    db.upsert_students([("164001", "Asha", "Batch-1", "asha@x.com")])
+    db.save_attendance("2026-12-01", [{"student_id": "164001", "batch": "Batch-1", "status": "Present"}], "s")
+    rec = {"person_key": "g@x.com", "batch": "Batch 1", "status": "Present", "pct": 95.0,
+           "source_name": "Guest", "source_email": "g@x.com", "report_id": ""}
+    db.save_outside_attendance("2026-12-01", ["Batch 1"], [rec], "s")
+    db.save_outside_attendance("2026-12-02", ["Batch 1"], [dict(rec, status="Below 80%")], "s")
+    assert [a["student_id"] for a in db.attendance()] == ["164001"]      # roster attendance untouched
+    assert len(db.outside_attendance()) == 2
+    db.save_outside_attendance("2026-12-02", ["Batch 1"], [], "s")       # re-upload of a date replaces it
+    assert [r["session_date"] for r in db.outside_attendance()] == ["2026-12-01"]
+    # joins the roster: an existing Absent is replaced, the outside rows are moved
+    db.upsert_students([("164777", "Guest", "Batch-1", "g@x.com")])
+    db.save_attendance("2026-12-01", [{"student_id": "164001", "batch": "Batch-1", "status": "Present"},
+                                      {"student_id": "164777", "batch": "Batch-1", "status": "Absent"}], "s")
+    assert db.adopt_outside_attendance("164777", ["g@x.com"], "s") == 1
+    a = {r["student_id"]: r for r in db.attendance()}
+    assert a["164777"]["status"] == "Present" and a["164777"]["batch"] == "Batch-1"
+    assert db.outside_attendance() == []
+    db.save_outside_attendance("2026-12-03", ["Batch 1"], [rec], "s")
+    db.erase_attendance("2026-12-03")
+    assert db.outside_attendance() == []

@@ -129,6 +129,15 @@ class Data:
         return _once("attendance", ctx.db.attendance)
 
     @property
+    def outside_attendance(self):
+        return _once("outside_attendance", ctx.db.outside_attendance)
+
+    @property
+    def outside_links(self):
+        """{person_key (email, or 'name:...') : Employee ID} for class attendees who are not on the roster."""
+        return self.setting_json("outside_links")
+
+    @property
     def mistakes(self):
         return _once("mistakes", ctx.db.mistakes)
 
@@ -199,17 +208,22 @@ def course():
 
 
 def outsiders():
-    """Learners with evaluated mock returns who are not on the roster, rated for consistency (offroster.py).
+    """Learners not on the roster with evaluated mock returns or class attendance, rated for consistency
+    (offroster.py). Attendees not yet linked to an Employee ID are left in ctx.cache['outsiders_unlinked'].
     Uses the mock-return filter; batches don't apply - these learners have none yet."""
     def build():
+        from attendance import outside_summary
         from offroster import candidates, names_from_runs
         fc = mocks_selected()
+        att, unlinked = outside_summary(data.outside_attendance, data.outside_links, data.attendance,
+                                        list(data.roster))
+        ctx.cache["outsiders_unlinked"] = unlinked
         runs = data.runs(fc)
         from batchreport import improper_submissions
         imp = improper_submissions([], [], runs, case_ids=fc, all_evaluations=data.evaluations)
         ctx.cache["outsiders_improper"] = imp
         return candidates(data.evaluations, list(data.roster), fc, data.mcq, imp, names_from_runs(runs),
-                          min_rate=data.off_min_rate, min_avg=data.off_min_avg)
+                          min_rate=data.off_min_rate, min_avg=data.off_min_avg, attendance=att)
     return _once("outsiders", build)
 
 
