@@ -379,6 +379,45 @@ def outside_summary(outside_att, links, roster_att=(), roster_ids=()):
     return by_id, unlinked
 
 
+UNKNOWN_BATCH = "Batch unknown"
+
+
+def outside_learners(ids, names, outside_att, links, roster):
+    """People not on the roster, shaped like roster learners so the learner tracker can rate them the same way.
+    ids: their Employee IDs; names: {id: name}; outside_att: db.outside_attendance(); links: saved email -> ID
+    links; roster: roster learners (for batch names). Each one's batch is the batch of the latest class they joined
+    (named as on the roster), else UNKNOWN_BATCH. Returns (students, attendance records)."""
+    known = {_sid(s["student_id"]) for s in roster}
+    roster_name = {}
+    for s in roster:
+        if s.get("batch"):
+            roster_name.setdefault(batch_key(s["batch"]), s["batch"])
+    recs, last = [], {}
+    rank = {PRESENT: 2, BELOW: 1, ABSENT: 0}
+    best = {}
+    for r in outside_att or []:
+        sid = outside_id(r, links)
+        if not sid or sid in known:
+            continue
+        k = (sid, str(r["session_date"]))
+        if k not in best or rank.get(r["status"], 0) > rank.get(best[k]["status"], 0):
+            best[k] = r
+        if sid not in last or str(r["session_date"]) >= str(last[sid]["session_date"]):
+            last[sid] = r
+    for (sid, d), r in best.items():
+        recs.append({"session_date": d, "student_id": sid, "status": r["status"]})
+    studs = []
+    for sid in dict.fromkeys(_sid(x) for x in ids):
+        if not sid or sid in known:
+            continue
+        b = last.get(sid, {}).get("batch")
+        b = roster_name.get(batch_key(b), str(b).strip()) if b else UNKNOWN_BATCH
+        email = last.get(sid, {}).get("source_email") or ""
+        studs.append({"student_id": sid, "name": (names or {}).get(sid) or last.get(sid, {}).get("source_name") or "",
+                      "batch": b, "email": email})
+    return studs, recs
+
+
 # ------------------------------------------------------------------ the learner tracker
 FLAG_LOW_ATT = "Low class attendance"
 FLAG_MOCK = "Missed mock returns"
@@ -405,12 +444,13 @@ def readiness(flags):
 
 
 def tracker(students, attendance, evaluations, mcq, final_cases, improper, scores, cfg, min_att=80.0,
-            low_perf=None):
+            low_perf=None, due_override=None):
     """One row per roster learner with classes, mock returns, MCQ tests, marks and flags.
     students: roster; attendance: saved attendance records; evaluations / mcq: as in the database;
     improper: batchreport.improper_submissions table; scores: finalscore.final_scores(..., SO_FAR) table.
     min_att: % of classes a learner must attend; low_perf: % of possible marks below which a learner is 'not
-    performing well' (default: the pass mark)."""
+    performing well' (default: the pass mark). due_override: {batch: (mock case IDs, MCQ test numbers)} that batch
+    is measured against instead of what its own learners have done (used for 'Batch unknown')."""
     low_perf = cfg["pass_mark"] if low_perf is None else low_perf
     fc = set(final_cases)
     batch_of = {s["student_id"]: (s.get("batch") or "").strip() or "Unassigned" for s in students}
@@ -426,6 +466,8 @@ def tracker(students, attendance, evaluations, mcq, final_cases, improper, score
     for m in mcq:
         if m["student_id"] in batch_of and 1 <= int(m["test_no"]) <= int(cfg["n_mcq"]):
             tests_b.setdefault(batch_of[m["student_id"]], set()).add(int(m["test_no"]))
+    for b_, (cs_, ts_) in (due_override or {}).items():
+        mocks_b[b_], tests_b[b_] = set(cs_), {int(t) for t in ts_}
     imp_rows = improper[improper["Student ID"] != ""] if improper is not None and not improper.empty else None
     imp_of = {}
     if imp_rows is not None:

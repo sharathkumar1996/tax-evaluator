@@ -67,9 +67,11 @@ def per_item(settings):
             s["w_mcq"] / s["n_mcq"] if s["n_mcq"] else 0)
 
 
-def final_scores(students, evaluations, mcq, final_cases, settings, view=FINAL):
+def final_scores(students, evaluations, mcq, final_cases, settings, view=FINAL, due_override=None):
     """students: [{student_id, name, batch}]; evaluations: [{student_id, case_id, pct, on_time}] (pct 0-1);
     mcq: [{student_id, test_no, marks}]; final_cases: case IDs that are the course's mock returns.
+    due_override: {batch: (case IDs, test numbers)} counted as that batch's 'so far' instead of what its own
+    students have done (used for learners whose batch is not known).
     Returns a DataFrame, one row per student on the roster."""
     s = settings
     per_acc, per_ont, per_test = per_item(s)
@@ -84,6 +86,9 @@ def final_scores(students, evaluations, mcq, final_cases, settings, view=FINAL):
         done_cases.setdefault(batch_of[e["student_id"]], set()).add(e["case_id"])
     for m in tests:
         done_tests.setdefault(batch_of[m["student_id"]], set()).add(int(m["test_no"]))
+
+    for b_, (cs_, ts_) in (due_override or {}).items():
+        done_cases[b_], done_tests[b_] = set(cs_) & final, {int(t) for t in ts_}
 
     by_student = {}
     for e in ev:

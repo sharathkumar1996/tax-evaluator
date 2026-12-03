@@ -227,6 +227,46 @@ def outsiders():
     return _once("outsiders", build)
 
 
+def outside_course():
+    """The learner tracker for people not on the roster: same flags, attendance, mock returns, MCQs and marks as
+    roster learners (attendance.tracker), measured against what their batch has had. Their batch comes from the
+    attendance report; anyone not seen in class is in 'Batch unknown' and measured against everything held so
+    far. Returns {"track", "scores", "studs"} (empty track when there is nobody)."""
+    def build():
+        from attendance import UNKNOWN_BATCH, outside_learners, tracker
+        from batchreport import improper_submissions, prepare
+        from offroster import held_mocks
+        off = outsiders()
+        fc = mocks_selected()
+        empty = {"track": pd.DataFrame(), "scores": pd.DataFrame(), "studs": []}
+        if off.empty:
+            return empty
+        names = dict(zip(off["Student ID"], off["Name"]))
+        o_studs, o_att = outside_learners(list(off["Student ID"]), names, data.outside_attendance,
+                                          data.outside_links, data.students)
+        if not o_studs:
+            return empty
+        r_studs, _ = prepare(data.students, data.evaluations, data.final_cases)
+        studs = r_studs + o_studs
+        ids = {x["student_id"] for x in studs}
+        evs = [e for e in data.evaluations if e["case_id"] in fc and e["student_id"] in ids]
+        o_ids = {x["student_id"] for x in o_studs}
+        tests = sorted({int(m["test_no"]) for m in data.mcq if 1 <= int(m["test_no"]) <= int(data.cfg["n_mcq"])})
+        due = {UNKNOWN_BATCH: (held_mocks(data.evaluations, fc), tests)}
+        runs = data.runs(fc)
+        improper = improper_submissions(studs, evs, runs, case_ids=fc, all_evaluations=data.evaluations)
+        scores = final_scores(studs, evs, data.mcq, fc, data.cfg, view=SO_FAR, due_override=due)
+        track = tracker(studs, list(data.attendance) + o_att, evs, data.mcq, fc, improper, scores, data.cfg,
+                        min_att=data.min_att, low_perf=data.low_perf, due_override=due)
+        track = track[track["Student ID"].isin(o_ids)].reset_index(drop=True)
+        keep = ["Student ID", "Consistency", "Average score %", "Latest score %", "Trend"]
+        track = track.merge(off[keep], on="Student ID", how="left")
+        o_evs = [e for e in evs if e["student_id"] in o_ids]
+        return {"track": track, "studs": o_studs, "evs": o_evs, "fc": fc, "due": due,
+                "scores": scores[scores["Student ID"].isin(o_ids)].reset_index(drop=True)}
+    return _once("outside_course", build)
+
+
 def integrity(case_ids, evidence=None, min_level="Review", same_batch=False, min_mistakes=2):
     """Integrity analysis of the chosen mock returns; re-run only when the evaluations or filters change."""
     from integrity import analyse

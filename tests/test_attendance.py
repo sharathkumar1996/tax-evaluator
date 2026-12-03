@@ -220,3 +220,38 @@ def test_outside_summary_links_counts_and_classes_held():
     g = by_id["164777"]
     assert (g["Classes attended"], g["Left early"], g["Classes held"], g["Attendance %"]) == (1, 1, 3, 33.3)
     assert [u["Email"] for u in unlinked] == ["h@x.com"] and unlinked[0]["Classes attended"] == 1
+
+
+def test_outside_learners_are_rated_like_roster_learners():
+    from attendance import UNKNOWN_BATCH, outside_learners, tracker
+    from finalscore import SO_FAR, final_scores, load_settings
+    cfg = load_settings({})
+    roster = [{"student_id": "164001", "name": "Asha", "batch": "Batch-1", "email": "a@x.com"}]
+    roster_att = [{"session_date": d, "student_id": "164001", "batch": "Batch-1", "status": "Present"}
+                  for d in ("2026-11-28", "2026-11-29", "2026-12-01")]
+    o_att = [{"session_date": "2026-11-29", "person_key": "g@x.com", "batch": "Batch 1", "status": "Present",
+              "source_name": "Guest", "source_email": "g@x.com", "report_id": ""},
+             {"session_date": "2026-12-01", "person_key": "g@x.com", "batch": "Batch 1", "status": "Below 80%",
+              "source_name": "Guest", "source_email": "g@x.com", "report_id": ""}]
+    studs, recs = outside_learners(["164777", "164888", "164001"], {"164888": "Noclass"}, o_att,
+                                   {"g@x.com": "164777"}, roster)
+    by = {s["student_id"]: s for s in studs}
+    assert set(by) == {"164777", "164888"}                         # roster learner left out
+    assert by["164777"]["batch"] == "Batch-1" and by["164777"]["name"] == "Guest"   # roster's batch name
+    assert by["164888"]["batch"] == UNKNOWN_BATCH
+    evs = [{"student_id": "164001", "case_id": "M01", "pct": .9, "on_time": 1},
+           {"student_id": "164001", "case_id": "M02", "pct": .9, "on_time": 1},
+           {"student_id": "164777", "case_id": "M01", "pct": .8, "on_time": 1},
+           {"student_id": "164888", "case_id": "M02", "pct": .7, "on_time": 0}]
+    mcq = [{"student_id": "164001", "test_no": 1, "marks": 40}, {"student_id": "164888", "test_no": 1, "marks": 30}]
+    fc = ["M01", "M02"]
+    due = {UNKNOWN_BATCH: (["M01", "M02"], [1])}
+    allst = [dict(s) for s in roster] + studs
+    sc = final_scores(allst, evs, mcq, fc, cfg, view=SO_FAR, due_override=due)
+    t = tracker(allst, roster_att + recs, evs, mcq, fc, None, sc, cfg, due_override=due).set_index("Student ID")
+    g, n = t.loc["164777"], t.loc["164888"]
+    assert (g["Classes held"], g["Present (80%+)"], g["Below 80%"], g["Attendance %"]) == (3, 1, 1, 33.3)
+    assert (g["Mocks due"], g["Mocks evaluated"], g["MCQ tests held"], g["MCQ tests taken"]) == (2, 1, 1, 0)
+    assert "Missed mock returns" in g["Flags"] and "Missed MCQ tests" in g["Flags"]
+    assert (n["Classes held"], n["Mocks due"], n["Mocks evaluated"], n["MCQ tests taken"]) == (0, 2, 1, 1)
+    assert pd.isna(n["Attendance %"])

@@ -13,36 +13,48 @@ from grader_core import summarise
 from metrics import rebuild_rows
 from report_pdf import build_report
 from ui.core import (admin_ok, course, ctx, data, excel_download, global_filters, header, metrics, needs_db,
-                     outsiders, parse_key, pct, report_name, ss, staff_name, stamp)
+                     outside_course, outsiders, parse_key, pct, report_name, ss, staff_name, stamp)
 
 BASE_COLS = ["Student ID", "Name", "Batch", "Readiness", "Flags", "Attendance %", "Mocks evaluated", "Mocks due",
              "MCQ tests taken", "Marks so far", "% of possible so far"]
 
 
-def _table(track, result):
+def _table(track, result, key="lr", extra_cols=(), batch_filter=False, download=None):
+    """Searchable learner table with flag filters (both tabs of the page). Returns the clicked Student ID."""
     from attendance import FLAGS
     f1, f2 = st.columns([1, 2])
-    q = f1.text_input("Search", placeholder="Name or ID", key="lr_q", label_visibility="collapsed")
-    flags = f2.pills("Flags", FLAGS, selection_mode="multi", key="lr_flags", label_visibility="collapsed")
+    q = f1.text_input("Search", placeholder="Name or ID", key=f"{key}_q", label_visibility="collapsed")
+    flags = f2.pills("Flags", FLAGS, selection_mode="multi", key=f"{key}_flags", label_visibility="collapsed")
     v = track
+    if batch_filter and track["Batch"].nunique() > 1:
+        bs = st.pills("Batch", sorted(track["Batch"].unique()), selection_mode="multi", key=f"{key}_batch",
+                      label_visibility="collapsed")
+        if bs:
+            v = v[v["Batch"].isin(bs)]
     if flags:
         v = v[v["Flags"].apply(lambda x: any(f_ in x for f_ in flags))]
     if q.strip():
         v = v[v["Name"].str.contains(q, case=False, na=False) | v["Student ID"].str.contains(q, case=False, na=False)]
     v = v.sort_values(["Flag count", "Attendance %"], ascending=[False, True])
-    cols = [c for c in BASE_COLS if c in v.columns]
+    cols = [c for c in BASE_COLS if c in v.columns] + [c for c in extra_cols if c in v.columns]
     if result is not None:
         v = v.merge(result, on="Student ID", how="left")
         cols.append("Result")
-    all_cols = st.toggle("All columns", key="lr_all")
+    all_cols = st.toggle("All columns", key=f"{key}_all")
     if all_cols:
         cols = cols + [c for c in v.columns if c not in cols and c not in ("Flag count",)]
     ev = st.dataframe(v[cols], hide_index=True, use_container_width=True, on_select="rerun",
-                      selection_mode="single-row", key="lr_table",
+                      selection_mode="single-row", key=f"{key}_table",
                       column_config={"Attendance %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
                                                                                      max_value=100),
                                      "Flags": st.column_config.TextColumn(width="medium")})
-    st.caption(f"{len(v)} learner(s). Click a row to open the learner.")
+    if download:
+        c1, c2 = st.columns([3, 1])
+        c1.caption(f"{len(v)} learner(s). Click a row to open the learner.")
+        with c2:
+            excel_download("List (Excel)", [(download[0], v[cols])], download[1], key=f"{key}_xls")
+    else:
+        st.caption(f"{len(v)} learner(s). Click a row to open the learner.")
     rows = ev.selection.rows if ev and ev.selection else []
     if rows:
         return v.iloc[rows[0]]["Student ID"]
@@ -163,7 +175,7 @@ def _move_attendance_to_roster(sid, extra_keys=()):
     aliases.update({k: sid for k in keys})
     links = {k: v for k, v in data.outside_links.items() if k not in keys}
     ctx.db.save_settings({"attendance_aliases": json.dumps(aliases), "outside_links": json.dumps(links)})
-    for k in ("settings", "attendance", "outside_attendance", "outsiders"):
+    for k in ("settings", "attendance", "outside_attendance", "outsiders", "outside_course"):
         ctx.cache.pop(k, None)                        # the next call (or the rerun) reads the saved values
     return ctx.db.adopt_outside_attendance(sid, keys, staff_name())
 
@@ -238,53 +250,58 @@ def _attendance_links(sid):
 
 
 def _outsiders():
-    from offroster import CONSISTENT, IRREGULAR, LEVELS, LOW_SCORES
+    from attendance import FLAG_IMPROPER, FLAG_LOW_ATT, FLAG_LOW_PERF, FLAG_MCQ, FLAG_MOCK, UNKNOWN_BATCH, batch_overview
+    from offroster import CONSISTENT
     df = outsiders()
-    st.caption(f"Learners who are not on the roster but whose returns were marked or who attend classes. Deloitte "
-               f"may take on those who are consistent: **{CONSISTENT}** = submitted at least {data.off_min_rate:g}% "
-               f"of the mock returns held so far and averaged {data.off_min_avg:g}% or more (change under Setup → "
-               f"Settings). Classes attended = 80%+ of the session, out of the classes held for their batch.")
+    st.caption(f"Learners who are not on the roster but whose returns were marked or who attend classes, measured "
+               f"the same way as roster learners against what their batch has had (their batch is taken from the "
+               f"attendance report; *{UNKNOWN_BATCH}* = not seen in class yet, measured against everything held so "
+               f"far). They never count in batch results. **{CONSISTENT}** = submitted at least "
+               f"{data.off_min_rate:g}% of the mock returns held and averaged {data.off_min_avg:g}% or more "
+               f"(Setup → Settings).")
     _link_attendees(df)
     if df.empty:
         st.success("Everyone whose return was marked or who attends classes is on the roster.")
         return
-    cnt = df["Consistency"].value_counts()
-    metrics([("Tracked", len(df)), (CONSISTENT, int(cnt.get(CONSISTENT, 0))),
-             (LOW_SCORES, int(cnt.get(LOW_SCORES, 0))), (IRREGULAR, int(cnt.get(IRREGULAR, 0)))])
-    f1, f2 = st.columns([1, 2])
-    q = f1.text_input("Search", placeholder="Name or ID", key="or_q", label_visibility="collapsed")
-    lv = f2.pills("Consistency", LEVELS, selection_mode="multi", key="or_lv", label_visibility="collapsed")
-    v = df[df["Consistency"].isin(lv)] if lv else df
-    if q.strip():
-        v = v[v["Name"].str.contains(q, case=False, na=False) | v["Student ID"].str.contains(q, case=False, na=False)]
-    ev = st.dataframe(v, hide_index=True, use_container_width=True, on_select="rerun", selection_mode="single-row",
-                      key="or_table",
-                      column_config={"Submission rate %": st.column_config.ProgressColumn(
-                          format="%.0f%%", min_value=0, max_value=100),
-                          "Attendance %": st.column_config.ProgressColumn(format="%.0f%%", min_value=0,
-                                                                          max_value=100),
-                          "Average score %": st.column_config.NumberColumn(format="%.1f"),
-                          "Latest score %": st.column_config.NumberColumn(format="%.1f")})
-    c1, c2 = st.columns([3, 1])
-    c1.caption(f"{len(v)} learner(s). Click a row to see their returns or add them to the roster.")
-    with c2:
-        excel_download("List (Excel)", [("Not on roster", v)], f"Learners_not_on_roster_{stamp()}.xlsx",
-                       key="or_xls")
-    rows = ev.selection.rows if ev and ev.selection else []
-    sid = v.iloc[rows[0]]["Student ID"] if rows else (v.iloc[0]["Student ID"] if len(v) == 1 and q.strip()
-                                                       else None)
+    oc = outside_course()
+    track = oc["track"]
+    if track.empty:
+        st.info("Nobody to show for the chosen mock returns.")
+        return
+    tot = batch_overview(track).set_index("Batch").loc["All batches"]
+    metrics([("Learners", int(tot.get("Learners", 0))),
+             ("Avg attendance", pct(tot.get("Average attendance %"))),
+             (FLAG_LOW_ATT, int(tot.get(FLAG_LOW_ATT, 0))),
+             (FLAG_MOCK, int(tot.get(FLAG_MOCK, 0))),
+             (FLAG_IMPROPER, int(tot.get(FLAG_IMPROPER, 0))),
+             (FLAG_MCQ, int(tot.get(FLAG_MCQ, 0))),
+             (FLAG_LOW_PERF, int(tot.get(FLAG_LOW_PERF, 0))),
+             (CONSISTENT, int((track["Consistency"] == CONSISTENT).sum()))])
+    view = st.segmented_control("Marks", ["Progress so far", "Final result"], default="Progress so far",
+                                key="or_view", label_visibility="collapsed") or "Progress so far"
+    result = None
+    if view == "Final result":
+        fin = final_scores(oc["studs"], oc["evs"], data.mcq, oc["fc"], data.cfg, view=FINAL)
+        result = fin[["Student ID", "Result"]]
+        st.caption(f"Final result: Pass, or At risk below the pass mark of {data.cfg['pass_mark']:g}.")
+    sid = _table(track, result, key="or", extra_cols=("Consistency", "Average score %", "Latest score %"),
+                 batch_filter=True, download=("Not on roster", f"Learners_not_on_roster_{stamp()}.xlsx"))
     if not sid:
         return
-    r = v.set_index("Student ID").loc[sid]
+    r = track.set_index("Student ID").loc[sid]
     st.divider()
     st.subheader(f"{r['Name'] or 'Name not known'} · {sid}")
-    st.markdown(f"<span class='pill'>Not on roster</span><span class='pill'>{r['Consistency']}</span>"
-                f"<span class='pill'>{r['Trend']}</span>", unsafe_allow_html=True)
-    metrics([("Mocks submitted", f"{r['Mocks submitted']} / {r['Mocks held']}"),
-             ("On time", int(r["On time"])), ("Average score", pct(r["Average score %"])),
-             ("Latest score", pct(r["Latest score %"])), ("MCQ tests", int(r["MCQ tests taken"])),
-             ("Classes attended", f"{int(r['Classes attended'])} / {int(r['Classes held'])}"
-              if pd.notna(r["Classes attended"]) else "–")])
+    st.markdown(f"<span class='pill'>Not on roster</span><span class='pill'>{r['Batch']}</span>"
+                f"<span class='pill'>{r['Consistency']}</span><span class='pill'>{r['Readiness']}</span>",
+                unsafe_allow_html=True)
+    metrics([("Attendance", pct(r["Attendance %"])),
+             ("Classes", f"{int(r['Present (80%+)'])} / {int(r['Classes held'])}"),
+             ("Mock returns", f"{int(r['Mocks evaluated'])} / {int(r['Mocks due'])}"),
+             ("Average score", pct(r["Average score %"])),
+             ("MCQ tests", f"{int(r['MCQ tests taken'])} / {int(r['MCQ tests held'])}"),
+             ("Marks so far", "–" if pd.isna(r["Marks so far"]) else f"{r['Marks so far']:g}")])
+    if r["Flags"]:
+        st.caption("Flags: " + r["Flags"])
     _attendance_links(sid)
     _mocks_and_report(sid, ctx.cache.get("outsiders_improper", pd.DataFrame(columns=["Student ID", "Case"])))
     _add_to_roster(sid, r["Name"])
