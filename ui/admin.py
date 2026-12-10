@@ -1,4 +1,5 @@
-"""Admin: the record of every evaluation run, and erasing data. One unlock for everything risky."""
+"""Admin: the record of every evaluation run, the log of every manual change, and erasing data. One unlock for
+everything risky. Run history and erasing work on the working cohort (sidebar)."""
 import hmac
 import io
 from datetime import datetime, timezone
@@ -7,7 +8,8 @@ import pandas as pd
 import streamlit as st
 
 from roster_flag import add_roster_column, callout_html, highlight_excel_sheet, off_roster_ids, style_off_roster
-from ui.core import admin_ok, ctx, data, header, log, metrics, needs_db, secret, ss, stamp
+from ui.core import admin_ok, ctx, data, excel_download, header, log, metrics, needs_db, secret, ss, \
+    staff_name, stamp
 
 NO_STUDENT = "No student identified"
 CHECK = "CHECK|check"
@@ -22,7 +24,8 @@ def _history():
     h_kind = h3.multiselect("Type", ["Bulk", "Single"], default=["Bulk", "Single"], key="rh_kind")
     days = {"Last 7 days": 7, "Last 30 days": 30, "Last 90 days": 90}.get(h_days)
     since = (datetime.now(timezone.utc) - pd.Timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S") if days else None
-    runs_ = [r for r in ctx.db.runs(case_id=None if h_case == "All" else h_case, since=since) if r["kind"] in h_kind]
+    runs_ = [r for r in ctx.db.runs(case_id=None if h_case == "All" else h_case, since=since, cohort=ctx.cohort)
+             if r["kind"] in h_kind]
     all_rows, all_up = [], []
     for meta in runs_:
         d = ctx.db.run_detail(meta["run_id"]) or {}
@@ -107,6 +110,8 @@ def _history():
 def _run(action, done_msg):
     try:
         action()
+        ctx.db.log_change(staff_name() or "admin", ctx.cohort, "Erase", done_msg, "erased")
+        ctx.db.ensure_cohort()
         ss.admin_msg = ("success", done_msg)
     except Exception as e:
         log.exception("erasing data failed")
@@ -122,45 +127,78 @@ def _danger(title, key, action, done_msg, body=None):
 
 
 def _erase():
-    n = ctx.db.counts()
-    metrics([("Learners", n["students"]), ("Mock returns", n["cases"]), ("Evaluated returns", n["evaluations"]),
-             ("Saved mistakes", n["mistakes"])])
-    st.caption("Erasing cannot be undone. Download the results workbook first (Reports → Management).")
+    co = data.cohort["name"]
+    metrics([("Learners", len(data.students)), ("Mock returns", len(data.cases)),
+             ("Evaluated returns", len(data.evaluations)), ("Saved mistakes", len(data.mistakes))])
+    st.caption(f"Erasing cannot be undone. Everything here works on **{co}** except *Delete a mock return completely* "
+               "and *Erase everything*. Download the results workbook first (Reports → Management). To fix single "
+               "records use the tables under Setup.")
     case_ids = list(data.case_info)
     c1, c2 = st.columns(2)
     with c1:
         st.markdown("##### A mock return")
         cx = st.selectbox("Mock return", case_ids, key="er_case") if case_ids else None
         if cx:
-            _danger(f"Erase results of {cx}", "case_res", lambda c=cx: ctx.db.erase_case_results(c),
-                    f"Results for {cx} erased.", f"{ctx.db.case_eval_count(cx)} evaluated returns; the answer key "
-                                                  "is kept.")
+            mine = sorted({e["student_id"] for e in data.evaluations if e["case_id"] == cx})
+            _danger(f"Erase {co}'s results of {cx}", "case_res",
+                    lambda c=cx, i=mine: ctx.db.erase_case_results(c, ids=i),
+                    f"Results for {cx} ({co}) erased.", f"{len(mine)} evaluated returns of {co}; the answer key "
+                                                         "and other cohorts' results are kept.")
             _danger(f"Delete {cx} completely", "case_all", lambda c=cx: ctx.db.erase_case(c), f"{cx} deleted.",
-                    "The answer key and all its results.")
+                    f"The answer key and all its results in every cohort ({ctx.db.case_eval_count(cx)} returns).")
         st.markdown("##### A learner")
         sx = st.text_input("Student ID", key="er_sid").strip().upper()
         if sx:
+            oc = data.cohort_of(sx)
             _danger(f"Erase {sx}", "student", lambda s=sx: ctx.db.erase_student(s), f"{sx} erased.",
-                    "Roster entry and all results.")
+                    "Roster entry and all results." + (f" ({sx} is in {data.cohort_info[oc]['name']}.)"
+                                                       if oc and oc != ctx.cohort else ""))
     with c2:
-        st.markdown("##### A batch")
-        bl = ctx.db.batches()
+        st.markdown(f"##### A batch of {co}")
+        bl = data.batch_names
         bx = st.selectbox("Batch", bl, key="er_batch") if bl else None
         if bx:
             roster_too = st.checkbox("Also remove these learners from the roster", value=True, key="er_roster")
-            _danger(f"Erase {bx}", "batch", lambda b=bx, r=roster_too: ctx.db.erase_batch(b, r), f"{bx} erased.")
+            _danger(f"Erase {bx}", "batch", lambda b=bx, r=roster_too: ctx.db.erase_batch(b, r, cohort=ctx.cohort),
+                    f"{bx} of {co} erased.")
         st.markdown("##### Clean-up")
-        _danger("Erase results of IDs not on the roster", "unlisted", ctx.db.erase_unlisted, "Done.",
-                "Useful after test runs with made-up IDs.")
+        _danger("Erase results of IDs not on the roster", "unlisted",
+                lambda: ctx.db.erase_unlisted(cohort=ctx.cohort), "Done.",
+                f"Results recorded under {co} for IDs on no roster. Useful after test runs with made-up IDs.")
         _danger("Delete run history older than 90 days", "runs",
                 lambda: ctx.db.erase_runs(before=(datetime.now(timezone.utc) - pd.Timedelta(days=90))
                                           .strftime("%Y-%m-%d %H:%M:%S")), "Old runs deleted.")
     st.divider()
-    with st.popover("Erase everything", icon=":material/warning:"):
-        st.write("Removes the roster, all mock returns and all results.")
+    st.caption("To delete a whole cohort, open it on the **Cohorts** page.")
+    with st.popover("Erase everything (all cohorts)", icon=":material/warning:"):
+        st.write("Removes every cohort, roster, mock return and result. The app starts again with an empty Cohort 1.")
         if st.text_input("Type ERASE ALL", key="er_all_txt").strip() == "ERASE ALL":
             st.button("Erase everything", type="primary", key="er_all", on_click=_run,
                       args=(ctx.db.erase_all, "All data erased."))
+
+
+# ------------------------------------------------------------------ change log
+def _changes():
+    """Every manual change (tables under Setup, cohorts, batches, results moved or deleted, erasing), newest first."""
+    rows = ctx.db.changes(cohort=None if st.toggle("All cohorts", key="cl_all") else ctx.cohort)
+    if not rows:
+        st.info("No changes recorded yet.")
+        return
+    df = pd.DataFrame(rows)
+    names = {c["cohort_id"]: c["name"] for c in data.cohorts}
+    df["cohort_id"] = df["cohort_id"].map(lambda c: names.get(c, c or "–"))
+    df = df.rename(columns={"changed_at": "When (UTC)", "changed_by": "By", "cohort_id": "Cohort", "entity": "What",
+                            "item": "Item", "action": "Change", "detail": "Detail"})
+    c1, c2 = st.columns([1, 2])
+    what = c1.multiselect("What", sorted(df["What"].unique()), key="cl_what", placeholder="Everything")
+    q = c2.text_input("Search", key="cl_q", placeholder="Student ID, batch, name…", label_visibility="collapsed")
+    if what:
+        df = df[df["What"].isin(what)]
+    if q.strip():
+        df = df[df.apply(lambda r: q.lower() in " ".join(map(str, r.values)).lower(), axis=1)]
+    st.dataframe(df, hide_index=True, use_container_width=True,
+                 column_config={"Detail": st.column_config.TextColumn(width="large")})
+    excel_download("Change log (Excel)", [("Change log", df)], f"Change_log_{stamp()}.xlsx", key="cl_xls")
 
 
 # ------------------------------------------------------------------ page
@@ -179,10 +217,13 @@ def page():
     msg = ss.pop("admin_msg", None)
     if msg:
         (st.success if msg[0] == "success" else st.error)(msg[1])
-    sec = st.segmented_control("Section", ["Run history", "Erase data"], default="Run history", key="ad_sec",
-                               label_visibility="collapsed") or "Run history"
+    sec = st.segmented_control("Section", ["Run history", "Change log", "Erase data"], default="Run history",
+                               key="ad_sec", label_visibility="collapsed") or "Run history"
     if sec == "Run history":
         _history()
+        return
+    if sec == "Change log":
+        _changes()
         return
     if not admin_ok():
         with st.form("unlock"):

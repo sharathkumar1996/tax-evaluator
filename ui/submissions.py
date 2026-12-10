@@ -6,8 +6,8 @@ import streamlit as st
 
 from batchreport import case_submissions
 from roster_flag import NOT_ON_ROSTER, add_roster_column, style_off_roster
-from ui.core import (batches_selected, clean, ctx, data, excel_download, global_filters, header, metrics,
-                     needs_db, ss, staff_name, stamp)
+from ui.core import (admin_ok, batches_selected, clean, ctx, data, excel_download, global_filters, header, metrics,
+                     needs_db, saved, ss, staff_name, stamp, status_history)
 
 LAB = {1: "On time", 0: "Late", None: "Not set"}
 
@@ -48,6 +48,36 @@ def _status_editor(cs, evs_c):
         st.rerun()
 
 
+def _fix_result(cs, evs_c):
+    """A return marked under the wrong Student ID (typo in the folder name), or one that should not count."""
+    label = {e["student_id"]: f"{e['student_id']} · {e.get('name') or 'not on roster'} · "
+                              f"{round(100 * (e['pct'] or 0), 1):g}" for e in evs_c}
+    roster = {x["student_id"]: x for x in data.students}
+    c1, c2 = st.columns(2)
+    with c1.popover("Move a result to the right learner", icon=":material/swap_horiz:", use_container_width=True):
+        st.caption("For a return uploaded under a wrong ID. Score, mistakes, status and integrity data move with it.")
+        frm = st.selectbox("Result", list(label), format_func=label.get, key="fx_from")
+        opts = [i for i in roster if i != frm]
+        to = st.selectbox("Belongs to", opts, key="fx_to", index=None, placeholder="Choose the learner",
+                          format_func=lambda i: f"{i} · {roster[i]['name'] or ''} ({roster[i]['batch'] or ''})")
+        if st.button("Move result", type="primary", disabled=not to, key="fx_go"):
+            try:
+                ctx.db.reassign_evaluation(frm, cs, to, by=staff_name() or "staff", cohort=ctx.cohort)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                saved("fx", f"{cs} result moved from {frm} to {to}")
+    with c2.popover("Delete a result", icon=":material/delete:", use_container_width=True):
+        if not admin_ok():
+            st.caption(":material/lock: Needs the admin password (Admin page).")
+        else:
+            gone = st.selectbox("Result", list(label), format_func=label.get, key="fx_del")
+            st.caption("Removes the score and mistakes; the learner shows as *not received* for this mock.")
+            if st.button("Delete result", type="primary", key="fx_del_go"):
+                ctx.db.delete_evaluation(gone, cs, by=staff_name() or "admin", cohort=ctx.cohort)
+                saved("fx", f"{gone} / {cs} deleted")
+
+
 def page():
     header("Submissions", "For one mock return: who is in, what could not be marked, and who is missing.")
     if needs_db():
@@ -84,6 +114,7 @@ def page():
         if evs_c:
             st.caption("Change On time / Late in the table, give a reason, then save. Every change is logged.")
             _status_editor(cs, evs_c)
+            _fix_result(cs, evs_c)
         else:
             st.info("Nothing evaluated for this mock return and these batches yet.")
     with t2:
@@ -100,7 +131,7 @@ def page():
         else:
             st.dataframe(nr_df, hide_index=True, use_container_width=True)
     with t4:
-        hist = ctx.db.status_history(case_id=cs)
+        hist = status_history(case_id=cs)
         if hist:
             h = pd.DataFrame(hist)
             h["changed_at"] = h["changed_at"].str[:16] + " UTC"

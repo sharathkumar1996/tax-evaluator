@@ -10,7 +10,7 @@ from batchreport import ALL, batch_summary, improper_submissions, integrity_for,
     top_mistakes
 from finalscore import FINAL, SO_FAR, final_scores
 from ui.core import (clean, course, ctx, data, global_filters, header, integrity, needs_db, outsiders, prepared,
-                     ss, stamp)
+                     ss, stamp, status_history)
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -126,7 +126,7 @@ def _management(c):
 
     tag = "Final_results" if view == FINAL else "Progress"
     st.markdown("**Results workbook (Excel)** – every learner's marks, with the on-time change log.")
-    prepared(f"res_{view}", "Prepare results", lambda: results_workbook(df, data.cfg, ctx.db.status_history(), view),
+    prepared(f"res_{view}", "Prepare results", lambda: results_workbook(df, data.cfg, status_history(), view),
              f"{tag}_{stamp()}.xlsx", XLSX)
     st.markdown(f"**Scorecards (PDF)** – one per learner ({len(df)}).")
     prepared(f"cards_{view}", "Prepare scorecards", cards, f"Scorecards_{stamp()}.zip")

@@ -19,14 +19,14 @@ results exist only in the open browser tab.
 |---|---|
 | `app.py` | Sign-in, database connection and page navigation |
 | `ui/core.py` | Shared state: per-run data cache, the sidebar filters, small UI kit (theme, metrics, on-demand downloads) |
-| `ui/evaluate.py` … `ui/help.py` | One file per page: Evaluate, Learners, Submissions, Insights, Reports, Setup, Admin, Help |
+| `ui/evaluate.py` … `ui/help.py` | One file per page: Evaluate, Learners, Submissions, Insights, Reports, Cohorts, Setup, Admin, Help |
 | `readers.py` | Entry point for reading a return; checks file limits and damaged files |
 | `irs_reader.py` | Reads IRS fillable forms (the values stored in the form's boxes) |
 | `grader_core.py` | Form/line names, loading the answer key, and marking a return against it |
 | `integrity.py`, `integrity_report.py` | Copying checks and the integrity report |
 | `bulk.py` | Groups a bulk upload (PDFs / zips) into one return per student, with zip safety limits |
 | `report_pdf.py` | Builds the student PDF report |
-| `db.py` | Saves students, batches, case keys, scores and mistakes (Neon Postgres) |
+| `db.py` | Saves cohorts, batches, students, case keys, scores and mistakes (Neon Postgres); change log |
 | `batchreport.py` | Batch summary, per-mock results, common mistakes, returns not received, integrity per batch |
 | `batch_pdf.py` | Consolidated batch report (PDF and Excel) for the trainers |
 | `finalscore.py` | Final course score (accuracy + on-time + MCQ), MCQ sheet reading |
@@ -49,12 +49,51 @@ results exist only in the open browser tab.
 | **Submissions** | One mock return: evaluated (edit On time / Late with a reason), improper, not received, change log |
 | **Insights** | Batch comparison and trend, one batch's mocks and common mistakes, integrity checks |
 | **Reports** | Trainer, Deloitte, management and integrity files – built only when you press *Prepare* |
-| **Setup** | Roster, mock returns (answer keys, build a key), class attendance, MCQ marks, settings |
-| **Admin** | Run history; erasing data (admin password) |
+| **Cohorts** | Every intake at a glance; start a new cohort (copying rules and mock returns), edit, archive, delete |
+| **Setup** | Batches & trainers, roster, mock returns (answer keys, build a key, reuse), class attendance, MCQ marks, settings – each an upload plus an editable table |
+| **Admin** | Run history; change log; erasing data (admin password) |
 | **Help** | How the app works |
 
-The sidebar holds one set of filters (batches, mock returns) used by Learners, Submissions, Insights and Reports,
+The top of the sidebar sets the **working cohort**; every page shows and changes that cohort only (its name is shown
+next to each page title). The sidebar also holds one set of filters (batches, mock returns) used by Learners, Submissions, Insights and Reports,
 and *Your name*, recorded with every change. Only the page on screen runs, and each run reads the database once.
+
+## Cohorts (several intakes)
+
+A **cohort** is one intake (e.g. *Cohort 1*, *Jan 2027*). Each cohort has its own batches (with trainers), roster,
+mock-return plan (which answer keys it uses and which count in the final score), class attendance, MCQ marks,
+scoring rules and flags, and run history. Batch names may repeat across cohorts. Built for about five batches a year,
+with no limit on the number of cohorts.
+
+- **Shared answer-key library.** Keys are stored once; a cohort *uses* them (Setup → Mock returns → *Reuse answer
+  keys*). A new cohort can copy the previous one's plan. Replacing a key that several cohorts use changes it for all
+  of them, so a different paper needs its own Case ID.
+- **One cohort per learner.** A learner (Student ID) belongs to one cohort. Uploading a roster that names learners
+  of another cohort warns and, if confirmed, moves them with their results. Results of IDs on no roster are kept
+  under the cohort that was being worked in.
+- **Attendance reports** are matched against the working cohort; people who are learners of another cohort are
+  left out (with a note), not treated as "not on roster".
+- **Upgrade.** Database version 8 adds the tables `cohorts`, `batches`, `cohort_cases`, `cohort_settings` and
+  `change_log`, and a `cohort_id` column to students, evaluations, MCQ marks, attendance and run history.
+  Everything saved before becomes **Cohort 1** (batch trainers move from settings into `batches`; the institute name
+  stays app-wide). Rows written later by an older copy of the app (no cohort) also count as Cohort 1, so the older
+  branches can keep using the same database.
+
+## Changing saved data (create, read, update, delete)
+
+| Data | Create | Change | Delete |
+|---|---|---|---|
+| Cohort | Cohorts → *Start a new cohort* | Cohorts → click a cohort (name, dates, status, notes) | Cohorts (admin; type the name) – or set *Archived* |
+| Batch & trainer | Setup → Batches (or a roster naming it) | Rename / merge / trainer in the table | Empty batches, in the table |
+| Learner | Roster upload or a new table row; Learners → *Add to roster* | Name, batch, email in the table; *Fix a Student ID*; *Move learners* to another cohort | In the table (admin when they have results) |
+| Mock return | Key upload; *Reuse answer keys* | Title, counts in final score (admin) | Off this cohort's plan in the table; whole key under Admin |
+| Result | Evaluate | On time / Late (Submissions); *Move a result to the right learner* | Submissions or Learners (admin); a mock's results under Admin |
+| Attendance | Report upload | Setup → Attendance → *Correct a class date* | A class date (this cohort only) |
+| MCQ marks | Upload; type in the table | In the table | Clear a cell; *Remove a test's marks* |
+| Settings | – | Setup → Settings (per cohort; scoring needs admin) | – |
+
+Tables never save as you type: a bar shows what will change, with **Save changes** and **Discard**. Every saved edit
+is written to **Admin → Change log** with who made it (the name in the sidebar).
 
 ## Programme progress report for Deloitte (PDF)
 
@@ -154,8 +193,8 @@ Only scores and mistakes are stored, not the returns: about 20 rows per return, 
 fit easily in the free 1 GB. The sidebar shows how much space is used.
 
 ## Erasing data
-**Admin → Erase data** erases one case's results, a whole case, a batch, one student, results of IDs
-not on the roster, or everything. It is protected by `admin_password` (Secrets); if that is not set, the
+**Admin → Erase data** erases (in the working cohort) one mock return's results, a batch, one student, results of IDs
+not on the roster; or a whole answer key (all cohorts), or everything. A whole cohort is deleted on the Cohorts page. It is protected by `admin_password` (Secrets); if that is not set, the
 staff password is used. Erasing cannot be undone.
 
 Tip: give the test app its own Neon branch (Neon: Branches -> Create branch) and use that branch's

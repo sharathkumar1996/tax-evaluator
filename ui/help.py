@@ -4,6 +4,26 @@ import streamlit as st
 from ui.core import header
 
 TEXT = """
+### Cohorts – one app for every intake
+Each intake (e.g. *Cohort 1*, *Jan 2027*) is a **cohort** with its own batches and trainers, roster, mock-return plan,
+attendance, MCQ marks and scoring rules. Batch names can repeat across cohorts (both can have *Batch-1*).
+- **Working in cohort** (top of the sidebar) decides what every page shows and changes. Its name is shown next to
+  each page title.
+- **Cohorts** page: all cohorts at a glance, **Start a new cohort** (copy the previous cohort's rules and mock
+  returns), edit dates/status, *Archive* a finished one, or delete one (admin).
+- Answer keys are shared: a new cohort reuses them (*Setup → Mock returns → Reuse answer keys*). Replacing a key used
+  by several cohorts changes it for all of them – give a different paper its own Case ID.
+- A learner belongs to one cohort. *Setup → Roster → Move learners* moves someone (with results) to another intake.
+
+### Changing saved data
+Every list under **Setup** is an editable table: edit a cell, add a row at the bottom, or select rows and delete.
+Nothing is saved until **Save changes** (or **Discard**). Batches: rename, merge, add trainers, delete empty ones.
+Roster: edit names/batches/emails, add or remove learners, *Fix a Student ID*. Mock returns: titles, what counts,
+take off the plan. Attendance: *Correct a class date*. MCQ marks: type, correct or clear marks.
+Results: **Submissions** → *Move a result to the right learner* (wrong ID in the folder name) or *Delete a result*.
+Every change is recorded in **Admin → Change log**. Erasing learners with results, deleting results and deleting a
+cohort need the admin password.
+
 ### The weekly loop
 1. **Setup → Mock returns** – upload the answer key once per mock (or build a draft from the trainer's correct return).
 2. **Evaluate** – pick the mock, then *One student* or *A batch*. Choose On time / Late (with exceptions for a batch).
@@ -71,5 +91,5 @@ the tab closes.
 
 
 def page():
-    header("Help", "How the app works.")
+    header("Help", cohort=False, sub="How the app works.")
     st.markdown(TEXT)

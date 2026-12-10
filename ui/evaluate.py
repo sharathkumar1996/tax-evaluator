@@ -85,7 +85,7 @@ def save(sid, case_id, res, on_time=None):
     if ctx.save:
         ctx.db.save_evaluation(sid, case_id, res["file_label"], res["m"], res["rows"], key_hash(ss.key_bytes),
                                ctx.staff or "", source_format=res["format"], notes=" | ".join(res["notes"]),
-                               fingerprints=res.get("fp"), on_time=on_time)
+                               fingerprints=res.get("fp"), on_time=on_time, cohort=ctx.cohort)
 
 
 def record_run(kind, case_id, started, uploads, rows, options=None):
@@ -100,6 +100,7 @@ def record_run(kind, case_id, started, uploads, rows, options=None):
                          "started_at": started.strftime("%Y-%m-%d %H:%M:%S"),
                          "finished_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
                          "kind": kind, "case_id": case_id, "run_by": ctx.staff or "", "files": len(uploads),
+                         "cohort_id": ctx.cohort,
                          "evaluated": sum(x.startswith("Evaluated") for x in st_),
                          "skipped": sum(x.startswith("Skipped") for x in st_),
                          "failed": sum(x.startswith("Failed") for x in st_),
@@ -185,6 +186,10 @@ def one_student(k):
     if sid and not re.fullmatch(r"[A-Z0-9-]{1,40}", sid):
         st.error("Student ID may only contain letters, digits and '-' (up to 40 characters).")
         sid = ""
+    other = data.cohort_of(sid) if (ctx.db and known) else None
+    if other and other != ctx.cohort:
+        st.warning(f"{sid} is in **{(data.cohort_info.get(other) or {}).get('name', other)}**, not in this cohort. "
+                   "The result is saved with the learner and shows under their cohort.", icon=":material/swap_horiz:")
     if ctx.save and sid and not known:
         st.caption(f":material/info: {sid} is not on the roster. The return is saved and tracked under "
                    "Learners → Not on roster; it counts in batch results once the learner is added.")
@@ -275,7 +280,9 @@ def a_batch(k):
                        "Errors": None, "Submission": "", "Status": "", "Notes": ""}
                 naming = ("; ".join(g.warnings) + ". ") if g.warnings else ""
                 if roster and sid not in roster:
-                    naming += f"Student ID {sid} is not on the roster. "
+                    oc = data.cohort_of(sid)
+                    naming += (f"Student ID {sid} is in another cohort ({(data.cohort_info.get(oc) or {}).get('name', oc)}). "
+                               if oc else f"Student ID {sid} is not on the roster. ")
                 if g.case_id != k.case_id.upper():
                     row["Status"] = f"Skipped - file is for case {g.case_id}"
                 elif sid in done:
@@ -354,6 +361,9 @@ def page():
     for k_, v_ in [("uploader_n", 0), ("last", None), ("bulk_out", None)]:
         ss.setdefault(k_, v_)
     header("Evaluate", "Mark one student's return, or a whole batch at once.")
+    if ctx.db and not data.cases and data.library:
+        st.info("This cohort has no mock returns on its plan yet. Add answer keys – or reuse another cohort's – under "
+                "**Setup → Mock returns**.", icon=":material/info:")
     k, kb = _choose_case()
     if not k:
         return

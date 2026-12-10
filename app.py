@@ -6,7 +6,8 @@ picture Simandhar reports to trainers and Deloitte: final scores, submissions, a
 
 Pages (left navigation):
   Work      Evaluate · Learners · Submissions · Insights · Reports
-  Manage    Setup · Admin · Help
+  Manage    Cohorts · Setup · Admin · Help
+Every page works on one cohort (intake), chosen at the top of the sidebar.
 The marking logic and the database are in the other modules; this file only signs in, connects and routes.
 """
 import hashlib
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import streamlit as st
 
-from ui.core import CSS, ctx, secret, ss
+from ui.core import CSS, choose_cohort, ctx, secret, ss
 
 st.set_page_config(page_title="Tax Return Evaluator", page_icon=":material/fact_check:", layout="wide")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -48,7 +49,9 @@ def get_db(url, code_version):
     import importlib
     import db as dbmod
     importlib.reload(dbmod)
-    return dbmod.DB(url)
+    d = dbmod.DB(url)
+    d.ensure_cohort()                            # there is always at least one cohort to work in
+    return d
 
 
 ctx.cache = {}                                   # data is read at most once per run
@@ -63,7 +66,8 @@ ctx.institute = ((ctx.db.settings().get("institute") if ctx.db else None)
                  or secret("institute", "Simandhar Education"))
 
 # ------------------------------------------------------------------ navigation
-from ui import admin, evaluate, help as helppage, insights, learners, reports, setup, submissions  # noqa: E402
+from ui import (admin, cohorts, evaluate, help as helppage, insights, learners, reports, setup,  # noqa: E402
+                submissions)
 
 pages = {
     "Work": [
@@ -74,13 +78,20 @@ pages = {
         st.Page(reports.page, title="Reports", icon=":material/description:", url_path="reports"),
     ],
     "Manage": [
+        st.Page(cohorts.page, title="Cohorts", icon=":material/school:", url_path="cohorts"),
         st.Page(setup.page, title="Setup", icon=":material/tune:", url_path="setup"),
         st.Page(admin.page, title="Admin", icon=":material/shield_person:", url_path="admin"),
         st.Page(helppage.page, title="Help", icon=":material/help:", url_path="help"),
     ],
 }
+ctx.pages = {p.url_path: p for grp in pages.values() for p in grp}
 nav = st.navigation(pages)
 
+if ctx.db:
+    try:
+        choose_cohort(st.sidebar.container())    # sets ctx.cohort before any page reads data
+    except Exception:                            # e.g. the database went away mid-session
+        log.exception("choosing the cohort failed")
 ctx.side = st.sidebar.container()            # page filters go here, above the name box
 with st.sidebar:
     st.divider()

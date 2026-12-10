@@ -12,8 +12,9 @@ from finalscore import FINAL, final_scores
 from grader_core import summarise
 from metrics import rebuild_rows
 from report_pdf import build_report
-from ui.core import (admin_ok, course, ctx, data, excel_download, global_filters, header, metrics, needs_db,
-                     outside_course, outsiders, parse_key, pct, report_name, ss, staff_name, stamp)
+from ui.core import (admin_ok, course, ctx, data, excel_download, forget, global_filters, header, metrics,
+                     needs_db, outside_course, outsiders, parse_key, pct, report_name, save_settings, ss, staff_name,
+                     stamp)
 
 BASE_COLS = ["Student ID", "Name", "Batch", "Readiness", "Flags", "Attendance %", "Mocks evaluated", "Mocks due",
              "MCQ tests taken", "Marks so far", "% of possible so far"]
@@ -127,7 +128,7 @@ def _report(sid, mine):
         with st.popover("Delete this evaluation", icon=":material/delete:"):
             st.write(f"Permanently delete **{sid} / {case_q}**? Its score and mistakes are removed.")
             if st.button("Delete", type="primary", key=f"lr_del_{sid}_{case_q}"):
-                ctx.db.delete_evaluation(sid, case_q)
+                ctx.db.delete_evaluation(sid, case_q, by=staff_name() or "admin", cohort=ctx.cohort)
                 st.toast("Deleted")
                 st.rerun()
 
@@ -141,7 +142,7 @@ def _add_to_roster(sid, name):
         nm = c1.text_input("Name", value=name or "")
         em = c2.text_input("Deloitte email", placeholder="Used to match class attendance")
         c3, c4 = st.columns(2)
-        b = c3.selectbox("Batch", data.batches + ["New batch…"])
+        b = c3.selectbox("Batch", data.batch_names + ["New batch…"])
         nb = c4.text_input("New batch name", placeholder="Only if 'New batch…'")
         if st.form_submit_button("Add to roster", type="primary"):
             batch = (nb.strip() if b == "New batch…" else b) or "Unassigned"
@@ -149,7 +150,8 @@ def _add_to_roster(sid, name):
                 st.error("Enter the learner's name.")
             else:
                 email = em.strip().lower() if "@" in em else ""
-                ctx.db.upsert_students([(sid, nm.strip(), batch, email)])
+                ctx.db.upsert_students([(sid, nm.strip(), batch, email)], cohort=ctx.cohort, by=staff_name())
+                forget()
                 moved = _move_attendance_to_roster(sid, extra_keys=[email])
                 if moved:
                     st.toast(f"{moved} class attendance record(s) moved to the roster")
@@ -174,9 +176,8 @@ def _move_attendance_to_roster(sid, extra_keys=()):
     aliases = data.setting_json("attendance_aliases")
     aliases.update({k: sid for k in keys})
     links = {k: v for k, v in data.outside_links.items() if k not in keys}
-    ctx.db.save_settings({"attendance_aliases": json.dumps(aliases), "outside_links": json.dumps(links)})
-    for k in ("settings", "attendance", "outside_attendance", "outsiders", "outside_course"):
-        ctx.cache.pop(k, None)                        # the next call (or the rerun) reads the saved values
+    save_settings({"attendance_aliases": json.dumps(aliases), "outside_links": json.dumps(links)})
+    forget("attendance", "outside_attendance", "outsiders", "outside_course")
     return ctx.db.adopt_outside_attendance(sid, keys, staff_name())
 
 
@@ -220,7 +221,7 @@ def _link_attendees(df):
                     to_roster.setdefault(v, []).append(u["person_key"])
                 else:
                     links[u["person_key"]] = v
-            ctx.db.save_settings({"outside_links": json.dumps(links)})
+            save_settings({"outside_links": json.dumps(links)})
             ctx.cache.pop("settings", None)
             moved = sum(_move_attendance_to_roster(v, ks) for v, ks in to_roster.items())
             if bad:
@@ -245,7 +246,7 @@ def _attendance_links(sid):
             c1.write(f"{r['source_name'] or '–'} · {r['source_email'] or 'no email'} · {r['batch'] or ''}"
                      + ("" if k in links else " · ID from the report"))
             if k in links and c2.button("Unlink", key=f"or_unlink_{sid}_{k}"):
-                ctx.db.save_settings({"outside_links": json.dumps({a: b for a, b in links.items() if a != k})})
+                save_settings({"outside_links": json.dumps({a: b for a, b in links.items() if a != k})})
                 st.rerun()
 
 

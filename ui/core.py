@@ -4,6 +4,9 @@
 * Data is read from the database at most once per run (`data()`), and only by the page being shown -
   Streamlit runs only the current page, so nothing is built for pages you are not looking at.
 * One set of filters (batches, mock returns) lives in the sidebar and applies to every page that reads results.
+* Everything is seen through ONE working cohort (chosen at the top of the sidebar): `data.students`,
+  `data.evaluations`, `data.cases`, settings, batches ... return that cohort's rows only, so every page works on
+  one cohort without knowing about the others. The `all_*` properties see every cohort (Cohorts page).
 """
 import hashlib
 import io
@@ -17,6 +20,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from db import DEFAULT_COHORT, GLOBAL_SETTINGS
 from finalscore import SO_FAR, final_scores, load_settings
 from grader_core import load_key
 
@@ -36,6 +40,8 @@ class Ctx:
     staff: str = ""
     cache: dict = field(default_factory=dict)
     side: object = None                       # sidebar container for page filters
+    cohort: str = DEFAULT_COHORT              # the working cohort (sidebar)
+    pages: dict = field(default_factory=dict)  # st.Page objects by url path, for links between pages
 
     @property
     def test(self):
@@ -85,12 +91,60 @@ def _once(name, fn):
     return ctx.cache[name]
 
 
+def _mine(row):
+    """Row saved under the working cohort (rows from before cohorts belong to Cohort 1)."""
+    return (row.get("cohort_id") or DEFAULT_COHORT) == ctx.cohort
+
+
 class Data:
-    """Lazy, per-run view of the database. Each property hits the database at most once per run."""
+    """Lazy, per-run view of the database for the working cohort. Each property hits the database at most once
+    per run."""
+
+    # -------------------------------------------------- cohorts
+    @property
+    def cohorts(self):
+        return _once("cohorts", ctx.db.cohorts)
 
     @property
+    def cohort_info(self):
+        return {c["cohort_id"]: c for c in self.cohorts}
+
+    @property
+    def cohort(self):
+        return self.cohort_info.get(ctx.cohort) or {"cohort_id": ctx.cohort, "name": ctx.cohort}
+
+    # -------------------------------------------------- every cohort
+    @property
+    def all_students(self):
+        return _once("all_students", ctx.db.students)
+
+    @property
+    def all_roster(self):
+        return _once("all_roster", lambda: {x["student_id"]: x for x in self.all_students})
+
+    @property
+    def all_evaluations(self):
+        return _once("all_evaluations", ctx.db.evaluations)
+
+    @property
+    def library(self):
+        """Every answer key saved, whichever cohort uses it."""
+        return _once("library", ctx.db.cases)
+
+    def cohort_of(self, sid):
+        """Cohort id of a learner on any roster, else None."""
+        x = self.all_roster.get(sid)
+        return (x.get("cohort_id") or DEFAULT_COHORT) if x else None
+
+    def _scoped(self, rows):
+        """Rows of learners on this cohort's roster, plus rows of people on no roster recorded under this cohort."""
+        mine, every = self.roster, self.all_roster
+        return [r for r in rows if r["student_id"] in mine or (r["student_id"] not in every and _mine(r))]
+
+    # -------------------------------------------------- the working cohort
+    @property
     def students(self):
-        return _once("students", ctx.db.students)
+        return _once("students", lambda: [x for x in self.all_students if _mine(x)])
 
     @property
     def roster(self):
@@ -98,11 +152,14 @@ class Data:
 
     @property
     def evaluations(self):
-        return _once("evaluations", ctx.db.evaluations)
+        return _once("evaluations", lambda: self._scoped(self.all_evaluations))
 
     @property
     def cases(self):
-        return _once("cases", ctx.db.cases)
+        def read():
+            plan = {k["case_id"] for k in ctx.db.cohort_cases(ctx.cohort)}
+            return [c for c in self.library if c["case_id"] in plan]
+        return _once("cases", read)
 
     @property
     def case_info(self):
@@ -110,11 +167,15 @@ class Data:
 
     @property
     def final_cases(self):
-        return _once("final_cases", ctx.db.final_cases)
+        return _once("final_cases", lambda: ctx.db.final_cases(ctx.cohort))
 
     @property
     def settings(self):
-        return _once("settings", ctx.db.settings)
+        """App-wide settings (institute) plus the working cohort's own settings."""
+        def read():
+            g = ctx.db.settings()
+            return dict({k: g[k] for k in GLOBAL_SETTINGS if k in g}, **ctx.db.cohort_settings(ctx.cohort))
+        return _once("settings", read)
 
     @property
     def cfg(self):
@@ -122,15 +183,15 @@ class Data:
 
     @property
     def mcq(self):
-        return _once("mcq", ctx.db.mcq_scores)
+        return _once("mcq", lambda: self._scoped(ctx.db.mcq_scores()))
 
     @property
     def attendance(self):
-        return _once("attendance", ctx.db.attendance)
+        return _once("attendance", lambda: [a for a in ctx.db.attendance() if a["student_id"] in self.roster])
 
     @property
     def outside_attendance(self):
-        return _once("outside_attendance", ctx.db.outside_attendance)
+        return _once("outside_attendance", lambda: [a for a in ctx.db.outside_attendance() if _mine(a)])
 
     @property
     def outside_links(self):
@@ -139,11 +200,24 @@ class Data:
 
     @property
     def mistakes(self):
-        return _once("mistakes", ctx.db.mistakes)
+        def read():
+            ids = {e["student_id"] for e in self.evaluations}
+            return [m for m in ctx.db.mistakes() if m["student_id"] in ids]
+        return _once("mistakes", read)
 
     @property
     def batches(self):
+        """Batches with learners (what filters, results and reports work on)."""
         return sorted({(x["batch"] or "Unassigned") for x in self.students})
+
+    @property
+    def batch_rows(self):
+        return _once("batch_rows", lambda: ctx.db.batches_of(ctx.cohort))
+
+    @property
+    def batch_names(self):
+        """Every batch of the cohort, including ones with no learners yet (for choosing a batch)."""
+        return sorted({b["name"] for b in self.batch_rows} | set(self.batches))
 
     def setting_json(self, name):
         try:
@@ -153,7 +227,7 @@ class Data:
 
     @property
     def trainers(self):
-        return self.setting_json("batch_trainers")
+        return {b["name"]: {"trainer": b["trainer"] or "", "email": b["trainer_email"] or ""} for b in self.batch_rows}
 
     @property
     def min_att(self):
@@ -175,7 +249,7 @@ class Data:
         key = "runs:" + ",".join(sorted(case_ids))
         def read():
             try:
-                return ctx.db.run_rows(list(case_ids))
+                return ctx.db.run_rows(list(case_ids), cohort=ctx.cohort)
             except Exception:
                 log.exception("reading the evaluation runs failed")
                 return []
@@ -183,6 +257,31 @@ class Data:
 
 
 data = Data()
+
+
+def forget(*names):
+    """Drop cached reads after a change so the rest of this run sees it ('everything' when no names)."""
+    if not names:
+        ctx.cache.clear()
+    for n in names:
+        ctx.cache.pop(n, None)
+
+
+def save_settings(values):
+    """Save settings: the institute name for the whole app, everything else for the working cohort."""
+    g = {k: v for k, v in values.items() if k in GLOBAL_SETTINGS}
+    c = {k: v for k, v in values.items() if k not in GLOBAL_SETTINGS}
+    if g:
+        ctx.db.save_settings(g)
+    if c:
+        ctx.db.save_cohort_settings(ctx.cohort, c)
+    forget("settings", "cfg")
+
+
+def status_history(**kw):
+    """Submission-status changes of this cohort's results."""
+    keys = {(e["student_id"], e["case_id"]) for e in data.evaluations}
+    return [h for h in ctx.db.status_history(**kw) if (h["student_id"], h["case_id"]) in keys]
 
 
 # ------------------------------------------------------------------ the course picture (shared by most pages)
@@ -272,17 +371,55 @@ def integrity(case_ids, evidence=None, min_level="Review", same_batch=False, min
     from integrity import analyse
     evs_in = [e for e in data.evaluations if e["case_id"] in case_ids]
     opts = (tuple(evidence) if evidence is not None else None, min_level, bool(same_batch), int(min_mistakes))
-    sig = (tuple(sorted(case_ids)), len(evs_in), max((str(e.get("evaluated_at") or "") for e in evs_in), default=""),
+    sig = (ctx.cohort, tuple(sorted(case_ids)), len(evs_in), max((str(e.get("evaluated_at") or "") for e in evs_in), default=""),
            len(data.students), opts)
     if ss.get("integ_sig") != sig:
         ids = {e["student_id"] for e in evs_in}
         mis = [m for m in data.mistakes if m["case_id"] in case_ids and m["student_id"] in ids]
-        ss.integ_res = analyse(evs_in, ctx.db.fingerprints(list(case_ids)), mis, data.students,
+        from integrity import TRAINER
+        fps = [f for f in ctx.db.fingerprints(list(case_ids)) if f["student_id"] in ids or f["student_id"] == TRAINER]
+        ss.integ_res = analyse(evs_in, fps, mis, data.students,
                                evidence=list(evidence) if evidence is not None else None, min_level=min_level,
                                same_batch=same_batch, min_mistakes=min_mistakes) if evs_in else None
         ss.integ_sig = sig
         ss.integ_at = datetime.now().strftime("%d %b %H:%M")
     return ss.integ_res
+
+
+# ------------------------------------------------------------------ working cohort (top of the sidebar)
+def cohort_label(c):
+    st_ = c.get("status") or ""
+    return f"{c['name']}" + (f" · {st_.lower()}" if st_ in ("Planned", "Completed", "Archived") else "")
+
+
+def _default_cohort(cohorts):
+    running = [c for c in cohorts if c.get("status") == "Running"]
+    return (running or [c for c in cohorts if c.get("status") != "Archived"] or cohorts)[-1]["cohort_id"]
+
+
+def _switch_cohort():
+    ss.cohort = ss.w_cohort
+    for k in ("keep_batches", "keep_mocks", "eval_case_loaded", "last", "bulk_out", "sub_case", "integ_sig"):
+        ss.pop(k, None)
+
+
+def choose_cohort(where):
+    """Sets ctx.cohort from the session (default: the latest running cohort) and draws the picker in `where`.
+    Archived cohorts are listed last."""
+    cohorts = data.cohorts
+    if not cohorts:
+        return
+    order = sorted(cohorts, key=lambda c: (c.get("status") == "Archived", c.get("created_at") or "", c["cohort_id"]))
+    ids = [c["cohort_id"] for c in order]
+    if ss.get("cohort") not in ids:
+        ss.cohort = _default_cohort(cohorts)
+    ctx.cohort = ss.cohort
+    info = {c["cohort_id"]: c for c in cohorts}
+    ss.w_cohort = ss.cohort
+    with where:
+        st.selectbox("Working in cohort", ids, key="w_cohort", on_change=_switch_cohort,
+                     format_func=lambda c: cohort_label(info[c]),
+                     help="Every page shows and changes this cohort only. Add or edit cohorts on the Cohorts page.")
 
 
 # ------------------------------------------------------------------ global filters (sidebar)
@@ -339,14 +476,25 @@ h3 {font-size: 1.1rem !important; margin-top: 1.2rem !important;}
 .sub {color: #666; margin: -0.6rem 0 1.2rem 0; font-size: 0.95rem;}
 .pill {display:inline-block; padding: 2px 10px; border-radius: 999px; font-size: 0.78rem; margin-right: 6px;
        background: #F7ECEF; color: #8E1B3A;}
+.pill.cohort {background: #8E1B3A; color: #FFF; margin-right: 10px;}
 </style>
 """
 
 
-def header(title, sub=None):
+def header(title, sub=None, cohort=True):
+    """Page title. Pages that work on the working cohort show it next to the subtitle, so nobody uploads or edits
+    in the wrong cohort by mistake."""
     st.title(title)
-    if sub:
-        st.markdown(f"<div class='sub'>{sub}</div>", unsafe_allow_html=True)
+    tag = ""
+    if cohort and ctx.db:
+        tag = f"<span class='pill cohort'>{_esc(data.cohort.get('name') or ctx.cohort)}</span>"
+    if sub or tag:
+        st.markdown(f"<div class='sub'>{tag}{sub or ''}</div>", unsafe_allow_html=True)
+
+
+def _esc(x):
+    import html
+    return html.escape(str(x or ""))
 
 
 def needs_db(what="This page"):
@@ -376,7 +524,7 @@ def prepared(key, label, build, file_name, mime=None, help=None):
     """Build a file only when asked (reports are slow to make), then offer it for download.
     A prepared file is forgotten when the sidebar filters change, so it never shows stale data."""
     if ctx.db:
-        key = f"{key}_{key_hash('|'.join(batches_selected() + ['#'] + mocks_selected()).encode())}"
+        key = f"{key}_{key_hash('|'.join([ctx.cohort] + batches_selected() + ['#'] + mocks_selected()).encode())}"
     c1, c2 = st.columns([1, 1])
     if c1.button(label, key=f"prep_{key}", help=help, use_container_width=True):
         with st.spinner("Preparing..."):
@@ -401,3 +549,44 @@ def staff_name():
 def read_table(upload):
     raw = io.BytesIO(upload.getvalue())
     return pd.read_csv(raw, dtype=str) if upload.name.lower().endswith(".csv") else pd.read_excel(raw, dtype=str)
+
+
+# ------------------------------------------------------------------ editable tables (create / update / delete)
+def grid_diff(base, edited, cols):
+    """Compare a st.data_editor result with the table it started from (same index).
+    Returns (added rows, changed [(old row, new row)], deleted rows) - rows as dicts."""
+    def v(x):
+        return "" if x is None or (isinstance(x, float) and pd.isna(x)) else (x.strip() if isinstance(x, str) else x)
+    added = [r.to_dict() for i, r in edited.iterrows() if i not in base.index
+             and any(v(r.get(c)) != "" for c in cols)]
+    deleted = [r.to_dict() for i, r in base.iterrows() if i not in edited.index]
+    changed = [(base.loc[i].to_dict(), edited.loc[i].to_dict()) for i in edited.index if i in base.index
+               and any(v(base.loc[i, c]) != v(edited.loc[i, c]) for c in cols)]
+    return added, changed, deleted
+
+
+def review_bar(key, added, changed, deleted, what="row"):
+    """One line saying what will change, plus Save / Discard. Returns True when Save is pressed.
+    Nothing is written until Save, so a slip in the table costs nothing."""
+    if not (added or changed or deleted):
+        return False
+    parts = [f"{len(x)} {lab}" for x, lab in ((added, "new"), (changed, "changed"), (deleted, "deleted")) if x]
+    c1, c2, c3 = st.columns([3, 1, 1])
+    c1.markdown(f":material/edit_note: **Unsaved:** {', '.join(parts)} {what}(s)")
+    save_ = c2.button("Save changes", type="primary", key=f"{key}_save", use_container_width=True)
+    if c3.button("Discard", key=f"{key}_discard", use_container_width=True):
+        ss[f"{key}_v"] = ss.get(f"{key}_v", 0) + 1          # a new editor key resets the table
+        st.rerun()
+    return save_
+
+
+def editor_key(key):
+    """Key for a data_editor that review_bar can reset (Discard) and that resets itself after a save."""
+    return f"{key}_ed{ss.get(f'{key}_v', 0)}"
+
+
+def saved(key, msg):
+    ss[f"{key}_v"] = ss.get(f"{key}_v", 0) + 1
+    forget()
+    st.toast(msg, icon=":material/check:")
+    st.rerun()

@@ -1,0 +1,82 @@
+"""Every page and section opens without an error in two cohorts that share batch names and mock returns, and each
+cohort sees only its own learners."""
+import io
+from pathlib import Path
+
+import pytest
+from openpyxl import load_workbook
+
+from db import DB
+from grader_core import load_key
+
+st_testing = pytest.importorskip("streamlit.testing.v1")
+HERE = Path(__file__).resolve().parent
+ROWS = [{"Step": 1, "Category": "Income", "Form": "1040", "Line": "1a", "Description": "Wages", "Correct Value": 48000,
+         "Student Value": 47000, "Marks": 5, "Awarded": 0, "Result": "Wrong", "Feedback": "x", "Note": ""}]
+
+
+def _m(p):
+    return {"score": p * 10, "out_of": 10, "pct": p, "file_ready": False, "bottom_line": None, "errors": 1,
+            "critical_errors": 0, "unexpected": 0, "needs_review": 0}
+
+
+def _key(cid):
+    wb = load_workbook(HERE.parent / "answer_key_template.xlsx")
+    ws = wb["Answer Key"]
+    ws["B2"], ws["B3"] = cid, f"Mock {cid}"
+    b = io.BytesIO()
+    wb.save(b)
+    return b.getvalue()
+
+
+@pytest.fixture(scope="module")
+def url(tmp_path_factory):
+    path = tmp_path_factory.mktemp("pages") / "p.db"
+    d = DB(f"sqlite:///{path}")
+    d.ensure_cohort()
+    for cid in ("M01", "M02"):
+        kb = _key(cid)
+        d.save_case(load_key(kb), kb, f"{cid}.xlsx", cohort="C1")
+    d.upsert_students([(f"16400{i}", f"Learner {i}", f"Batch-{1 + i % 2}", f"l{i}@d.com") for i in range(6)],
+                      cohort="C1")
+    for i in range(6):
+        d.save_evaluation(f"16400{i}", "M01", "f.pdf", _m(0.5 + i / 20), ROWS, "h", "t", on_time=i % 2 == 0,
+                          cohort="C1")
+    d.save_evaluation("999111", "M01", "f.pdf", _m(0.8), ROWS, "h", "t", on_time=True, cohort="C1")
+    d.save_mcq([("164000", 1, 40)], "t", cohort="C1")
+    d.save_attendance("2026-12-01", [{"student_id": "164000", "batch": "Batch-1", "status": "Present"}], "t",
+                      cohort="C1")
+    c2 = d.save_cohort({"name": "Cohort 2", "status": "Running"}, copy_from="C1")
+    d.upsert_students([(f"17500{i}", f"New {i}", "Batch-1", "") for i in range(3)], cohort=c2)
+    d.close()
+    return f"sqlite:///{path}"
+
+
+def _run(url, page, cohort, **state):
+    at = st_testing.AppTest.from_file(str(HERE / "page_harness.py"), default_timeout=120)
+    at.secrets["database_url"] = url
+    at.session_state["PAGE"], at.session_state["cohort"], at.session_state["admin_ok"] = page, cohort, True
+    for k, v in state.items():
+        at.session_state[k] = v
+    at.run()
+    assert not at.exception, f"{page} {state}: {at.exception[0].value}"
+    return at
+
+
+CASES = ([(p, {}) for p in ("cohorts", "evaluate", "learners", "submissions", "insights", "reports", "help")]
+         + [("setup", {"set_sec": s}) for s in ("Batches", "Roster", "Mock returns", "Attendance", "MCQ marks",
+                                                 "Settings")]
+         + [("admin", {"ad_sec": s}) for s in ("Run history", "Change log", "Erase data")])
+
+
+@pytest.mark.parametrize("cohort", ["C1", "C2"])
+@pytest.mark.parametrize("page,state", CASES)
+def test_every_page_opens(url, page, state, cohort):
+    _run(url, page, cohort, **state)
+
+
+def test_each_cohort_sees_only_its_learners(url):
+    learners = lambda c: dict((m.label, m.value) for m in _run(url, "learners", c).metric)["Learners"]
+    assert (learners("C1"), learners("C2")) == ("6", "3")
+    grid = _run(url, "setup", "C2", set_sec="Roster").data_editor[0].value
+    assert sorted(grid["Student ID"]) == ["175000", "175001", "175002"]
