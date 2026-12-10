@@ -5,7 +5,7 @@ Marks students' practice returns (IRS fillable forms) against the trainer's answ
 picture Simandhar reports to trainers and Deloitte: final scores, submissions, attendance, MCQs and integrity.
 
 Pages (left navigation):
-  Work      Evaluate · Learners · Submissions · Insights · Reports
+  Work      Evaluate · Learners (register) · Progress · Submissions · Insights · Reports
   Manage    Cohorts · Setup · Admin · Help
 Every page works on one cohort (intake), chosen at the top of the sidebar.
 The marking logic and the database are in the other modules; this file only signs in, connects and routes.
@@ -66,13 +66,14 @@ ctx.institute = ((ctx.db.settings().get("institute") if ctx.db else None)
                  or secret("institute", "Simandhar Education"))
 
 # ------------------------------------------------------------------ navigation
-from ui import (admin, cohorts, evaluate, help as helppage, insights, learners, reports, setup,  # noqa: E402
-                submissions)
+from ui import (admin, cohorts, evaluate, help as helppage, insights, learners, register, reports,  # noqa: E402
+                setup, submissions)
 
 pages = {
     "Work": [
         st.Page(evaluate.page, title="Evaluate", icon=":material/task_alt:", url_path="evaluate", default=True),
-        st.Page(learners.page, title="Learners", icon=":material/group:", url_path="learners"),
+        st.Page(register.page, title="Learners", icon=":material/group:", url_path="learners"),
+        st.Page(learners.page, title="Progress", icon=":material/monitoring:", url_path="progress"),
         st.Page(submissions.page, title="Submissions", icon=":material/inbox:", url_path="submissions"),
         st.Page(insights.page, title="Insights", icon=":material/insights:", url_path="insights"),
         st.Page(reports.page, title="Reports", icon=":material/description:", url_path="reports"),

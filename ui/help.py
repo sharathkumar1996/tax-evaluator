@@ -13,12 +13,13 @@ attendance, MCQ marks and scoring rules. Batch names can repeat across cohorts (
   returns), edit dates/status, *Archive* a finished one, or delete one (admin).
 - Answer keys are shared: a new cohort reuses them (*Setup → Mock returns → Reuse answer keys*). Replacing a key used
   by several cohorts changes it for all of them – give a different paper its own Case ID.
-- A learner belongs to one cohort. *Setup → Roster → Move learners* moves someone (with results) to another intake.
+- A learner belongs to one cohort. *Learners → Move learners* moves someone (with results) to another intake.
 
 ### Changing saved data
-Every list under **Setup** is an editable table: edit a cell, add a row at the bottom, or select rows and delete.
+**Learners** is the register (Student ID, name, email ID, batch); every list under **Setup** is an editable table
+too: edit a cell, add a row at the bottom, or select rows and delete.
 Nothing is saved until **Save changes** (or **Discard**). Batches: rename, merge, add trainers, delete empty ones.
-Roster: edit names/batches/emails, add or remove learners, *Fix a Student ID*. Mock returns: titles, what counts,
+Learners: edit names/batches/emails, add or remove learners, *Fix a Student ID*. Mock returns: titles, what counts,
 take off the plan. Attendance: *Correct a class date*. MCQ marks: type, correct or clear marks.
 Results: **Submissions** → *Move a result to the right learner* (wrong ID in the folder name) or *Delete a result*.
 Every change is recorded in **Admin → Change log**. Erasing learners with results, deleting results and deleting a
@@ -28,14 +29,14 @@ cohort need the admin password.
 1. **Setup → Mock returns** – upload the answer key once per mock (or build a draft from the trainer's correct return).
 2. **Evaluate** – pick the mock, then *One student* or *A batch*. Choose On time / Late (with exceptions for a batch).
 3. **Submissions** – chase the *Improper* and *Not received* lists; fix On time / Late with a reason.
-4. **Learners** – who needs attention. Click a learner for everything about them, including report downloads.
+4. **Progress** – who needs attention. Click a learner for everything about them, including report downloads.
 5. **Reports** – trainer, Deloitte, management and integrity files, from the sidebar filters.
 
 The **sidebar filters** (batches, mock returns) apply to Learners, Submissions, Insights and Reports.
 Enter **your name** in the sidebar so changes are recorded against you.
 
 ### Learners not on the roster
-Returns from IDs that are not on the roster are still marked and saved. **Learners → Not on roster** tracks them,
+Returns from IDs that are not on the roster are still marked and saved. **Progress → Not on roster** tracks them,
 because Deloitte may take on those who are consistent: *Consistent* = submitted at least 80% of the mock returns
 held so far and averaged at least the pass mark; *Regular, low scores*; *Irregular*. Each shows the trend (first
 vs latest score). Click one to see their returns, download a report, or **Add to roster** – their saved returns
@@ -72,7 +73,7 @@ Needs urgent attention. Limits are under **Setup → Settings**.
 Upload Rajashekhar's daily report under **Setup → Attendance**. 80%+ of the session = Present, left early = Below 80%
 (not counted), not in the report = Absent. Learners are matched by Deloitte email, then name; link anyone unmatched
 once and it is remembered. People in the report who are **not on the roster** are kept separately (they never affect
-batch results): under **Learners → Not on roster**, type each one's Employee ID once and their classes show next to
+batch results): under **Progress → Not on roster**, type each one's Employee ID once and their classes show next to
 their mock returns. When they are added to the roster, their classes move across with them.
 
 ### Integrity (Insights → Integrity)

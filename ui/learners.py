@@ -1,4 +1,4 @@
-"""Learners: one row per learner (classes, mock returns, MCQs, marks so far, flags) and a profile for each.
+"""Progress: one row per learner (classes, mock returns, MCQs, marks so far, flags) and a profile for each.
 
 Replaces the old Final results, Batch detail → Students, Learner tracker and Find a report screens."""
 import hashlib
@@ -309,7 +309,7 @@ def _outsiders():
 
 
 def page():
-    header("Learners", "Every learner in one place – attendance, mock returns, MCQs and marks so far.")
+    header("Progress", "How every learner is doing – attendance, mock returns, MCQs and marks so far.")
     if needs_db():
         return
     global_filters()
@@ -327,7 +327,7 @@ def page():
 
 def _roster_view():
     if not data.students:
-        st.info("Add the roster under **Setup → Roster** first.")
+        st.info("Add learners on the **Learners** page first.")
         return
     c = course()
     track = c["track"]

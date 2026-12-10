@@ -158,7 +158,7 @@ MIGRATIONS = [
             PRIMARY KEY (session_date, student_id))""",
          "CREATE INDEX IF NOT EXISTS ix_att_student ON attendance (student_id)"]),
     # class attendance of people in the report who are not on the roster, kept apart so batch results are not
-    # touched; person_key is their email (or name), linked to an Employee ID under Learners -> Not on roster
+    # touched; person_key is their email (or name), linked to an Employee ID under Progress -> Not on roster
     (7, ["""CREATE TABLE IF NOT EXISTS attendance_outside (
             session_date TEXT NOT NULL,
             person_key TEXT NOT NULL,

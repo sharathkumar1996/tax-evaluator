@@ -138,7 +138,7 @@ def _checklist():
     steps = [
         ("Batches and trainers", bool(data.batch_names) and all(trainers.get(b, {}).get("trainer")
                                                                 for b in data.batches), "Batches"),
-        ("Roster uploaded (with emails)", bool(data.students) and all(x["email"] for x in data.students), "Roster"),
+        ("Learners added (with email IDs)", bool(data.students) and all(x["email"] for x in data.students), "Learners"),
         ("Mock returns on the plan", bool(data.cases), "Mock returns"),
         ("Scoring rules checked", bool(data.settings.get("pass_mark")), "Settings"),
     ]
@@ -149,6 +149,8 @@ def _checklist():
         c1, c2 = st.columns([4, 1])
         c1.markdown(f"{':material/check_circle:' if ok else ':material/radio_button_unchecked:'} {label}")
         if not ok and c2.button("Open", key=f"chk_{sec}", use_container_width=True):
+            if sec == "Learners":
+                st.switch_page(ctx.pages["learners"])
             ss.set_sec_next = sec
             st.switch_page(ctx.pages["setup"])
 

@@ -63,8 +63,8 @@ def _run(url, page, cohort, **state):
     return at
 
 
-CASES = ([(p, {}) for p in ("cohorts", "evaluate", "learners", "submissions", "insights", "reports", "help")]
-         + [("setup", {"set_sec": s}) for s in ("Batches", "Roster", "Mock returns", "Attendance", "MCQ marks",
+CASES = ([(p, {}) for p in ("cohorts", "evaluate", "learners", "progress", "submissions", "insights", "reports", "help")]
+         + [("setup", {"set_sec": s}) for s in ("Batches", "Mock returns", "Attendance", "MCQ marks",
                                                  "Settings")]
          + [("admin", {"ad_sec": s}) for s in ("Run history", "Change log", "Erase data")])
 
@@ -76,7 +76,8 @@ def test_every_page_opens(url, page, state, cohort):
 
 
 def test_each_cohort_sees_only_its_learners(url):
-    learners = lambda c: dict((m.label, m.value) for m in _run(url, "learners", c).metric)["Learners"]
+    learners = lambda c: dict((m.label, m.value) for m in _run(url, "progress", c).metric)["Learners"]
     assert (learners("C1"), learners("C2")) == ("6", "3")
-    grid = _run(url, "setup", "C2", set_sec="Roster").data_editor[0].value
+    grid = _run(url, "learners", "C2").data_editor[0].value
+    assert list(grid.columns) == ["Student ID", "Name", "Email", "Batch"]          # the register, no performance
     assert sorted(grid["Student ID"]) == ["175000", "175001", "175002"]

@@ -192,7 +192,7 @@ def one_student(k):
                    "The result is saved with the learner and shows under their cohort.", icon=":material/swap_horiz:")
     if ctx.save and sid and not known:
         st.caption(f":material/info: {sid} is not on the roster. The return is saved and tracked under "
-                   "Learners → Not on roster; it counts in batch results once the learner is added.")
+                   "Progress → Not on roster; it counts in batch results once the learner is added.")
     if st.button("Evaluate", type="primary", disabled=not pdfs or not sid, icon=":material/play_arrow:"):
         with st.spinner("Reading the return and marking it..."):
             files = [(f.name, f.getvalue()) for f in pdfs]

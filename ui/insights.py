@@ -111,7 +111,7 @@ def page():
     global_filters()
     c = course()
     if not c["studs"]:
-        st.info("Add the roster under **Setup → Roster** first.")
+        st.info("Add learners on the **Learners** page first.")
         return
     if not c["evs"]:
         st.info("No mock returns evaluated yet for these filters.")

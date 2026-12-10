@@ -45,12 +45,13 @@ results exist only in the open browser tab.
 | Page | What it is for |
 |---|---|
 | **Evaluate** | Pick the mock return, then mark *One student* or *A batch*; On time / Late, test run |
-| **Learners** | One row per learner (classes, mocks, MCQs, marks, flags); click a row for the learner's profile and reports. *Not on roster* tracks learners whose returns were marked without being on the roster, rated Consistent / Regular, low scores / Irregular (`offroster.py`), with *Add to roster* |
+| **Learners** | The register of the working cohort: Student ID, name, email ID, batch – upload a roster, add, edit, remove, fix an ID, move to another cohort |
+| **Progress** | One row per learner (classes, mocks, MCQs, marks, flags); click a row for the learner's profile and reports. *Not on roster* tracks learners whose returns were marked without being on the roster, rated Consistent / Regular, low scores / Irregular (`offroster.py`), with *Add to roster* |
 | **Submissions** | One mock return: evaluated (edit On time / Late with a reason), improper, not received, change log |
 | **Insights** | Batch comparison and trend, one batch's mocks and common mistakes, integrity checks |
 | **Reports** | Trainer, Deloitte, management and integrity files – built only when you press *Prepare* |
 | **Cohorts** | Every intake at a glance; start a new cohort (copying rules and mock returns), edit, archive, delete |
-| **Setup** | Batches & trainers, roster, mock returns (answer keys, build a key, reuse), class attendance, MCQ marks, settings – each an upload plus an editable table |
+| **Setup** | Batches & trainers, mock returns (answer keys, build a key, reuse), class attendance, MCQ marks, settings – each an upload plus an editable table |
 | **Admin** | Run history; change log; erasing data (admin password) |
 | **Help** | How the app works |
 
@@ -85,7 +86,7 @@ with no limit on the number of cohorts.
 |---|---|---|---|
 | Cohort | Cohorts → *Start a new cohort* | Cohorts → click a cohort (name, dates, status, notes) | Cohorts (admin; type the name) – or set *Archived* |
 | Batch & trainer | Setup → Batches (or a roster naming it) | Rename / merge / trainer in the table | Empty batches, in the table |
-| Learner | Roster upload or a new table row; Learners → *Add to roster* | Name, batch, email in the table; *Fix a Student ID*; *Move learners* to another cohort | In the table (admin when they have results) |
+| Learner | Learners: roster upload or a new table row; Progress → Not on roster → *Add to roster* | Name, batch, email in the table; *Fix a Student ID*; *Move learners* to another cohort | In the table (admin when they have results) |
 | Mock return | Key upload; *Reuse answer keys* | Title, counts in final score (admin) | Off this cohort's plan in the table; whole key under Admin |
 | Result | Evaluate | On time / Late (Submissions); *Move a result to the right learner* | Submissions or Learners (admin); a mock's results under Admin |
 | Attendance | Report upload | Setup → Attendance → *Correct a class date* | A class date (this cohort only) |
@@ -178,7 +179,7 @@ Notes
 ## Saving results permanently (Neon database)
 
 Without a database the app works, but results disappear when the browser tab closes.
-With one, every evaluation is saved, and the **Learners**, **Submissions**, **Insights**, **Reports** and **Admin** pages work.
+With one, every evaluation is saved, and the **Learners**, **Progress**, **Submissions**, **Insights**, **Reports** and **Admin** pages work.
 
 1. Create a free account at neon.com and a project (any name, region close to your users).
 2. On the project dashboard click **Connect** and copy the connection string. It looks like

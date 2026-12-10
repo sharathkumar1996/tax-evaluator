@@ -182,7 +182,7 @@ def page():
     global_filters()
     c = course()
     if not c["studs"]:
-        st.info("Add the roster under **Setup → Roster** first.")
+        st.info("Add learners on the **Learners** page first.")
         return
     who = st.segmented_control("For", ["Trainers", "Deloitte", "Management", "Integrity"], default="Trainers",
                                key="rp_for", label_visibility="collapsed") or "Trainers"
