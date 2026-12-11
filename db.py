@@ -219,8 +219,16 @@ MIGRATIONS = [
          ("add_column", "eval_runs", "cohort_id", "TEXT"),
          "CREATE INDEX IF NOT EXISTS ix_students_cohort ON students (cohort_id, batch)",
          ("call", "_backfill_cohort_1")]),
+    # enrolments: the cohort becomes part of the key of every learner record, so the same Student ID can join a
+    # later cohort and start fresh while their earlier cohort keeps its own results. Rows still without a cohort
+    # belong to Cohort 1; the trainer's fingerprints are shared by all cohorts (cohort_id '*').
+    (9, [("add_column", "mistakes", "cohort_id", "TEXT"),
+         ("add_column", "fingerprints", "cohort_id", "TEXT"),
+         ("add_column", "submission_log", "cohort_id", "TEXT"),
+         ("call", "_rekey_by_cohort")]),
 ]
 DEFAULT_COHORT = "C1"
+ANY_COHORT = "*"            # cohort_id of the trainer's fingerprints, shared by every cohort
 # settings that belong to the whole app; every other setting belongs to one cohort
 GLOBAL_SETTINGS = ("institute",)
 COHORT_STATUSES = ["Planned", "Running", "Completed", "Archived"]
@@ -429,6 +437,59 @@ class DB:
                 c.execute("""INSERT INTO cohort_settings (cohort_id, name, value) VALUES (?, ?, ?)
                              ON CONFLICT (cohort_id, name) DO NOTHING""", (DEFAULT_COHORT, r["name"], r["value"]))
 
+    # version 9: (cohort_id, ...) keys
+    REKEY = {"students": ("cohort_id", "student_id"),
+             "evaluations": ("cohort_id", "student_id", "case_id"),
+             "mistakes": ("cohort_id", "student_id", "case_id", "step"),
+             "fingerprints": ("cohort_id", "student_id", "case_id", "kind", "value"),
+             "mcq_scores": ("cohort_id", "student_id", "test_no"),
+             "attendance": ("cohort_id", "session_date", "student_id"),
+             "attendance_outside": ("cohort_id", "session_date", "person_key")}
+    REKEY_INDEXES = ["CREATE INDEX IF NOT EXISTS ix_eval_case ON evaluations (case_id)",
+                     "CREATE INDEX IF NOT EXISTS ix_mistakes_case ON mistakes (case_id)",
+                     "CREATE INDEX IF NOT EXISTS ix_students_batch ON students (batch)",
+                     "CREATE INDEX IF NOT EXISTS ix_students_cohort ON students (cohort_id, batch)",
+                     "CREATE INDEX IF NOT EXISTS ix_students_id ON students (student_id)",
+                     "CREATE INDEX IF NOT EXISTS ix_fp_match ON fingerprints (case_id, kind, value)",
+                     "CREATE INDEX IF NOT EXISTS ix_att_student ON attendance (student_id)",
+                     "CREATE INDEX IF NOT EXISTS ix_sublog_cohort ON submission_log (cohort_id, case_id)"]
+
+    def _rekey_by_cohort(self, c):
+        """Version 9: fill in every learner record's cohort, then make the cohort part of each table's key."""
+        D = DEFAULT_COHORT
+        for tb in ("students", "evaluations", "mcq_scores", "attendance", "attendance_outside"):
+            c.execute(f"UPDATE {tb} SET cohort_id = ? WHERE cohort_id IS NULL OR cohort_id = ''", (D,))
+        c.execute("UPDATE fingerprints SET cohort_id = ? WHERE student_id = '#TRAINER'", (ANY_COHORT,))
+        for tb in ("mistakes", "fingerprints", "submission_log"):
+            c.execute(f"""UPDATE {tb} SET cohort_id = COALESCE((SELECT e.cohort_id FROM evaluations e WHERE
+                          e.student_id = {tb}.student_id AND e.case_id = {tb}.case_id), ?)
+                          WHERE cohort_id IS NULL""", (D,))
+        for tb, key in self.REKEY.items():
+            if self.kind == "pg":
+                c.execute(f"ALTER TABLE {tb} ALTER COLUMN cohort_id SET DEFAULT '{D}'")
+                c.execute(f"ALTER TABLE {tb} ALTER COLUMN cohort_id SET NOT NULL")
+                for r in c.fetch("SELECT constraint_name FROM information_schema.table_constraints WHERE "
+                                 "table_name = ? AND constraint_type = 'PRIMARY KEY'", (tb,)):
+                    c.execute(f'ALTER TABLE {tb} DROP CONSTRAINT "{r["constraint_name"]}"')
+                c.execute(f"ALTER TABLE {tb} ADD PRIMARY KEY ({', '.join(key)})")
+            else:                                   # SQLite cannot change a key: rebuild the table
+                cols = c.fetch(f"PRAGMA table_info({tb})")
+                defs = []
+                for x in cols:
+                    d = f"{x['name']} {x['type'] or 'TEXT'}"
+                    if x["name"] in key:
+                        d += " NOT NULL"
+                    if x["name"] == "cohort_id":
+                        d += f" DEFAULT '{D}'"
+                    defs.append(d)
+                names = ", ".join(x["name"] for x in cols)
+                c.execute(f"CREATE TABLE {tb}__new ({', '.join(defs)}, PRIMARY KEY ({', '.join(key)}))")
+                c.execute(f"INSERT INTO {tb}__new ({names}) SELECT {names} FROM {tb}")
+                c.execute(f"DROP TABLE {tb}")
+                c.execute(f"ALTER TABLE {tb}__new RENAME TO {tb}")
+        for ix in self.REKEY_INDEXES:
+            c.execute(ix)
+
     # ------------------------------------------------------------ change log (every manual edit)
     @staticmethod
     def _log(c, by, cohort, entity, item, action, detail=""):
@@ -500,32 +561,17 @@ class DB:
         return self.tx(f)
 
     def delete_cohort(self, cohort, by=""):
-        """Delete a cohort with everything that belongs to it: its learners and all their results, attendance and
-        MCQ marks, results of learners not on any roster recorded under it, its batches, settings and run history.
-        Answer keys stay in the library (another cohort may use them)."""
+        """Delete a cohort with everything recorded in it: its roster with every result, mistake, MCQ mark and
+        attendance record, its batches, settings and run history. Enrolments of the same people in other cohorts
+        and the answer keys stay."""
         def f(c):
             if len(c.fetch("SELECT cohort_id FROM cohorts")) <= 1:
                 raise ValueError("The last cohort cannot be deleted. Rename it or erase its data instead.")
-            ids = [r["student_id"] for r in c.fetch(f"SELECT student_id FROM students WHERE {self._in_cohort()}",
-                                                     (cohort,))]
-            off = [r["student_id"] for r in c.fetch(
-                f"SELECT student_id FROM evaluations WHERE {self._in_cohort()} AND student_id NOT IN "
-                "(SELECT student_id FROM students)", (cohort,))]
-            self._scrub_runs(c, ids + off)
-            for sid in ids:
-                self._erase_student(c, sid)
-            for sid in off:
-                for tb in ("mistakes", "fingerprints", "submission_log"):
-                    c.execute(f"DELETE FROM {tb} WHERE student_id = ?", (sid,))
-                c.execute("DELETE FROM evaluations WHERE student_id = ?", (sid,))
-            c.execute(f"DELETE FROM mcq_scores WHERE {self._in_cohort()} AND student_id NOT IN "
-                      "(SELECT student_id FROM students)", (cohort,))
-            c.execute(f"DELETE FROM attendance_outside WHERE {self._in_cohort()}", (cohort,))
-            c.execute(f"DELETE FROM eval_runs WHERE {self._in_cohort()}", (cohort,))
-            for tb in ("batches", "cohort_cases", "cohort_settings"):
+            n = c.fetch("SELECT COUNT(*) AS n FROM students WHERE cohort_id = ?", (cohort,))[0]["n"]
+            for tb in self.LEARNER_TABLES + ("students", "attendance_outside", "eval_runs", "batches", "cohort_cases",
+                                             "cohort_settings", "cohorts"):
                 c.execute(f"DELETE FROM {tb} WHERE cohort_id = ?", (cohort,))
-            c.execute("DELETE FROM cohorts WHERE cohort_id = ?", (cohort,))
-            self._log(c, by, None, "Cohort", cohort, "deleted", f"{len(ids)} learners")
+            self._log(c, by, None, "Cohort", cohort, "deleted", f"{n} learners")
         self.tx(f)
 
     @staticmethod
@@ -621,230 +667,240 @@ class DB:
                      ON CONFLICT (cohort_id, name) DO UPDATE SET value = excluded.value""",
                   [(cohort, k, str(v)) for k, v in values.items()])
 
-    # ------------------------------------------------------------ students
+    # ------------------------------------------------------------ learners (one enrolment per cohort)
+    # A learner is enrolled in a cohort: (cohort_id, student_id) is the key of the roster and of every result,
+    # mistake, MCQ mark and attendance record. The same Student ID can be enrolled again in a later cohort and
+    # starts there with nothing; what they did in the earlier cohort stays in that cohort.
+    @staticmethod
+    def _co(cohort):
+        return cohort or DEFAULT_COHORT
+
     def upsert_students(self, recs, cohort=None, by=""):
-        """recs: list of (student_id, name, batch) or (student_id, name, batch, email). A blank email keeps the
-        one already saved. With a cohort, the learners are put in that cohort (moving them if they were in
-        another) and any new batch names are added to the cohort's batches."""
-        t = now()
-        rows = [(r[0], r[1], r[2], (r[3] if len(r) > 3 else "") or None, cohort, t) for r in recs]
+        """recs: list of (student_id, name, batch) or (student_id, name, batch, email). Adds the learners to the
+        cohort's roster or updates them there; a blank email keeps the one already saved. New batch names are added
+        to the cohort's batches. Enrolments in other cohorts are not touched."""
+        co, t = self._co(cohort), now()
+        rows = [(co, r[0], r[1], r[2], (r[3] if len(r) > 3 else "") or None, t) for r in recs]
 
         def f(c):
-            c.executemany("""INSERT INTO students (student_id, name, batch, email, cohort_id, updated_at)
+            c.executemany("""INSERT INTO students (cohort_id, student_id, name, batch, email, updated_at)
                              VALUES (?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (student_id) DO UPDATE SET name = excluded.name, batch = excluded.batch,
-                             email = COALESCE(excluded.email, students.email),
-                             cohort_id = COALESCE(excluded.cohort_id, students.cohort_id),
+                             ON CONFLICT (cohort_id, student_id) DO UPDATE SET name = excluded.name,
+                             batch = excluded.batch, email = COALESCE(excluded.email, students.email),
                              updated_at = excluded.updated_at""", rows)
-            if cohort:
-                for r in recs:                         # a learner moved in from another cohort brings their results
-                    for tb in ("evaluations", "mcq_scores", "attendance"):
-                        c.execute(f"UPDATE {tb} SET cohort_id = ? WHERE student_id = ? AND "
-                                  f"COALESCE(cohort_id, '') <> ?", (cohort, r[0], cohort))
-                for b in sorted({(r[2] or "").strip() or "Unassigned" for r in recs}):
-                    c.execute("""INSERT INTO batches (cohort_id, name, created_at) VALUES (?, ?, ?)
-                                 ON CONFLICT (cohort_id, name) DO NOTHING""", (cohort, b, t))
-                if by:
-                    self._log(c, by, cohort, "Roster", f"{len(recs)} learner(s)", "uploaded / added")
+            for b in sorted({(r[2] or "").strip() or "Unassigned" for r in recs}):
+                c.execute("""INSERT INTO batches (cohort_id, name, created_at) VALUES (?, ?, ?)
+                             ON CONFLICT (cohort_id, name) DO NOTHING""", (co, b, t))
+            if by:
+                self._log(c, by, co, "Roster", f"{len(recs)} learner(s)", "uploaded / added")
         if rows:
             self.tx(f)
 
     def students(self, cohort=None):
+        """The roster of a cohort (every cohort's enrolments when cohort is None)."""
         sql = "SELECT student_id, name, batch, email, cohort_id FROM students"
         if cohort:
-            return self.rows(sql + f" WHERE {self._in_cohort()} ORDER BY batch, student_id", (cohort,))
-        return self.rows(sql + " ORDER BY batch, student_id")
+            return self.rows(sql + " WHERE cohort_id = ? ORDER BY batch, student_id", (cohort,))
+        return self.rows(sql + " ORDER BY cohort_id, batch, student_id")
+
+    def student(self, sid, cohort=None):
+        """The learner's enrolment in the cohort (cohort None: their most recent enrolment)."""
+        if cohort:
+            r = self.rows("SELECT student_id, name, batch, email, cohort_id FROM students WHERE cohort_id = ? AND "
+                          "student_id = ?", (cohort, sid))
+        else:
+            r = self.rows("SELECT s.student_id, s.name, s.batch, s.email, s.cohort_id FROM students s LEFT JOIN "
+                          "cohorts k ON k.cohort_id = s.cohort_id WHERE s.student_id = ? "
+                          "ORDER BY k.created_at DESC, s.cohort_id DESC", (sid,))
+        return r[0] if r else None
 
     def update_student(self, sid, name, batch, email, by="", cohort=None):
-        """Edit one learner's name, batch and email (a blank email clears it)."""
+        """Edit one learner's name, batch and email in a cohort (a blank email clears it)."""
+        co = self._co(cohort)
+
         def f(c):
-            old = c.fetch("SELECT name, batch, email, cohort_id FROM students WHERE student_id = ?", (sid,))
+            old = c.fetch("SELECT name, batch, email FROM students WHERE cohort_id = ? AND student_id = ?", (co, sid))
             if not old:
-                raise ValueError(f"{sid} is not on the roster.")
+                raise ValueError(f"{sid} is not on this cohort's roster.")
             b = (batch or "").strip() or "Unassigned"
-            c.execute("UPDATE students SET name = ?, batch = ?, email = ?, updated_at = ? WHERE student_id = ?",
-                      ((name or "").strip(), b, (email or "").strip().lower() or None, now(), sid))
-            co = old[0]["cohort_id"] or DEFAULT_COHORT
-            c.execute("UPDATE attendance SET batch = ? WHERE student_id = ?", (b, sid))
+            c.execute("UPDATE students SET name = ?, batch = ?, email = ?, updated_at = ? WHERE cohort_id = ? AND "
+                      "student_id = ?", ((name or "").strip(), b, (email or "").strip().lower() or None, now(), co, sid))
+            c.execute("UPDATE attendance SET batch = ? WHERE cohort_id = ? AND student_id = ?", (b, co, sid))
             c.execute("""INSERT INTO batches (cohort_id, name, created_at) VALUES (?, ?, ?)
                          ON CONFLICT (cohort_id, name) DO NOTHING""", (co, b, now()))
             o = old[0]
             diff = [f"{k}: {o[k] or ''} -> {v}" for k, v in (("name", (name or "").strip()), ("batch", b),
                                                             ("email", (email or "").strip().lower()))
                     if (o[k] or "") != v]
-            self._log(c, by, cohort or co, "Learner", sid, "edited", "; ".join(diff))
+            self._log(c, by, co, "Learner", sid, "edited", "; ".join(diff))
         self.tx(f)
 
-    def move_students(self, ids, cohort, batch, by=""):
-        """Move learners (with all their results) to another cohort and batch."""
-        b = (batch or "").strip() or "Unassigned"
+    LEARNER_TABLES = ("evaluations", "mistakes", "fingerprints", "submission_log", "mcq_scores", "attendance")
+
+    def move_students(self, ids, cohort, batch, by="", from_cohort=None):
+        """Move learners' enrolment (with all their results) from one cohort to another. Refused for a learner who
+        is already enrolled in the target cohort."""
+        b, src = (batch or "").strip() or "Unassigned", self._co(from_cohort)
+        if src == cohort:
+            return
 
         def f(c):
+            for sid in ids:
+                if c.fetch("SELECT 1 AS x FROM students WHERE cohort_id = ? AND student_id = ?", (cohort, sid)):
+                    raise ValueError(f"{sid} is already enrolled in that cohort.")
             c.execute("""INSERT INTO batches (cohort_id, name, created_at) VALUES (?, ?, ?)
                          ON CONFLICT (cohort_id, name) DO NOTHING""", (cohort, b, now()))
             for sid in ids:
-                c.execute("UPDATE students SET cohort_id = ?, batch = ?, updated_at = ? WHERE student_id = ?",
-                          (cohort, b, now(), sid))
-                for tb in ("evaluations", "mcq_scores", "attendance"):
-                    c.execute(f"UPDATE {tb} SET cohort_id = ? WHERE student_id = ?", (cohort, sid))
-                c.execute("UPDATE attendance SET batch = ? WHERE student_id = ?", (b, sid))
-            self._log(c, by, cohort, "Learner", ", ".join(ids)[:200], "moved", f"to {cohort} / {b}")
+                c.execute("UPDATE students SET cohort_id = ?, batch = ?, updated_at = ? WHERE cohort_id = ? AND "
+                          "student_id = ?", (cohort, b, now(), src, sid))
+                for tb in self.LEARNER_TABLES:
+                    c.execute(f"UPDATE {tb} SET cohort_id = ? WHERE cohort_id = ? AND student_id = ?", (cohort, src, sid))
+                c.execute("UPDATE attendance SET batch = ? WHERE cohort_id = ? AND student_id = ?", (b, cohort, sid))
+            self._log(c, by, cohort, "Learner", ", ".join(ids)[:200], "moved", f"from {src} to {cohort} / {b}")
         self.tx(f)
 
     def change_student_id(self, old, new, by="", cohort=None):
-        """Correct a learner's Student ID everywhere (roster, results, mistakes, MCQs, attendance, history).
-        Refused when the new ID already has data - fix or erase that first."""
-        new = (new or "").strip().upper()
+        """Correct a learner's Student ID in one cohort (roster, results, mistakes, MCQs, attendance, history).
+        Refused when the new ID already has data in that cohort."""
+        new, co = (new or "").strip().upper(), self._co(cohort)
         if not new or new == old:
             return
 
         def f(c):
             for tb in ("students", "evaluations", "mcq_scores", "attendance"):
-                if c.fetch(f"SELECT 1 AS x FROM {tb} WHERE student_id = ?", (new,)):
-                    raise ValueError(f"{new} already has data ({tb}). Erase or fix that learner first.")
-            for tb in ("students", "evaluations", "mistakes", "fingerprints", "submission_log", "mcq_scores",
-                       "attendance"):
-                c.execute(f"UPDATE {tb} SET student_id = ? WHERE student_id = ?", (new, old))
-            self._rename_in_runs(c, old, new)
-            self._log(c, by, cohort, "Learner", old, "Student ID changed", new)
+                if c.fetch(f"SELECT 1 AS x FROM {tb} WHERE cohort_id = ? AND student_id = ?", (co, new)):
+                    raise ValueError(f"{new} already has data ({tb}) in this cohort. Erase or fix that learner first.")
+            for tb in ("students",) + self.LEARNER_TABLES:
+                c.execute(f"UPDATE {tb} SET student_id = ? WHERE cohort_id = ? AND student_id = ?", (new, co, old))
+            self._rename_in_runs(c, old, new, co)
+            self._log(c, by, co, "Learner", old, "Student ID changed", new)
         self.tx(f)
 
     # ------------------------------------------------------------------ class attendance
     def save_attendance(self, session_date, recs, by, cohort=None):
-        """Replace the attendance of one class date with recs (attendance.session_records output) for the
-        batches in recs; other batches' (and other cohorts') records for that date are kept."""
-        batches = sorted({r["batch"] for r in recs})
-        t = now()
+        """Replace a cohort's attendance of one class date with recs (attendance.session_records output) for the
+        batches in recs; other batches' and other cohorts' records for that date are kept."""
+        co, t = self._co(cohort), now()
 
         def f(c):
-            for b in batches:
-                if cohort:
-                    c.execute(f"DELETE FROM attendance WHERE session_date = ? AND batch = ? AND {self._in_cohort()}",
-                              (session_date, b, cohort))
-                else:
-                    c.execute("DELETE FROM attendance WHERE session_date = ? AND batch = ?", (session_date, b))
+            for b in sorted({r["batch"] for r in recs}):
+                c.execute("DELETE FROM attendance WHERE cohort_id = ? AND session_date = ? AND batch = ?",
+                          (co, session_date, b))
             for r in recs:
-                c.execute("""INSERT INTO attendance (session_date, student_id, batch, status, pct, matched_by,
-                             source_name, source_email, uploaded_at, uploaded_by, cohort_id)
+                c.execute("""INSERT INTO attendance (cohort_id, session_date, student_id, batch, status, pct, matched_by,
+                             source_name, source_email, uploaded_at, uploaded_by)
                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (session_date, student_id) DO UPDATE SET batch = excluded.batch,
+                             ON CONFLICT (cohort_id, session_date, student_id) DO UPDATE SET batch = excluded.batch,
                              status = excluded.status, pct = excluded.pct, matched_by = excluded.matched_by,
                              source_name = excluded.source_name, source_email = excluded.source_email,
-                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by,
-                             cohort_id = COALESCE(excluded.cohort_id, attendance.cohort_id)""",
-                          (session_date, r["student_id"], r["batch"], r["status"], r.get("pct"),
-                           r.get("matched_by"), r.get("source_name"), r.get("source_email"), t, by, cohort))
+                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by""",
+                          (co, session_date, r["student_id"], r["batch"], r["status"], r.get("pct"),
+                           r.get("matched_by"), r.get("source_name"), r.get("source_email"), t, by))
             return len(recs)
         return self.tx(f)
 
-    def attendance(self):
-        return self.rows("SELECT session_date, student_id, batch, status, pct, matched_by, source_name, "
-                         "source_email, cohort_id FROM attendance ORDER BY session_date, student_id")
+    def attendance(self, cohort=None):
+        sql = ("SELECT session_date, student_id, batch, status, pct, matched_by, source_name, source_email, cohort_id "
+               "FROM attendance")
+        if cohort:
+            return self.rows(sql + " WHERE cohort_id = ? ORDER BY session_date, student_id", (cohort,))
+        return self.rows(sql + " ORDER BY session_date, student_id")
 
     def attendance_dates(self, cohort=None):
-        where, p = "", ()
-        if cohort:
-            where, p = (f" WHERE student_id IN (SELECT student_id FROM students WHERE {self._in_cohort()})",
-                        (cohort,))
         return self.rows("SELECT session_date, COUNT(*) AS n, MAX(uploaded_at) AS uploaded_at, "
-                         f"MAX(uploaded_by) AS uploaded_by FROM attendance{where} GROUP BY session_date "
-                         "ORDER BY session_date", p)
+                         "MAX(uploaded_by) AS uploaded_by FROM attendance WHERE cohort_id = ? GROUP BY session_date "
+                         "ORDER BY session_date", (self._co(cohort),))
 
     def erase_attendance(self, session_date, cohort=None, by=""):
-        """Remove a class date (only the given cohort's records when a cohort is given)."""
+        """Remove a cohort's records of one class date."""
+        co = self._co(cohort)
+
         def f(c):
-            if cohort:
-                c.execute("DELETE FROM attendance WHERE session_date = ? AND student_id IN "
-                          f"(SELECT student_id FROM students WHERE {self._in_cohort()})", (session_date, cohort))
-                c.execute(f"DELETE FROM attendance_outside WHERE session_date = ? AND {self._in_cohort()}",
-                          (session_date, cohort))
-                self._log(c, by, cohort, "Class date", session_date, "removed")
-            else:
-                c.execute("DELETE FROM attendance WHERE session_date = ?", (session_date,))
-                c.execute("DELETE FROM attendance_outside WHERE session_date = ?", (session_date,))
+            c.execute("DELETE FROM attendance WHERE cohort_id = ? AND session_date = ?", (co, session_date))
+            c.execute("DELETE FROM attendance_outside WHERE cohort_id = ? AND session_date = ?", (co, session_date))
+            self._log(c, by, co, "Class date", session_date, "removed")
         self.tx(f)
 
     def set_attendance(self, changes, by, cohort=None):
-        """changes: list of (session_date, student_id, status). Edits (or adds) single class records; status None
-        deletes the record."""
+        """changes: list of (session_date, student_id, status). Edits (or adds) single class records of a cohort;
+        status None deletes the record."""
+        co = self._co(cohort)
+
         def f(c):
             for d, sid, status in changes:
                 if status is None:
-                    c.execute("DELETE FROM attendance WHERE session_date = ? AND student_id = ?", (d, sid))
-                    self._log(c, by, cohort, "Attendance", f"{d} {sid}", "deleted")
+                    c.execute("DELETE FROM attendance WHERE cohort_id = ? AND session_date = ? AND student_id = ?",
+                              (co, d, sid))
+                    self._log(c, by, co, "Attendance", f"{d} {sid}", "deleted")
                     continue
-                b = c.fetch("SELECT batch FROM students WHERE student_id = ?", (sid,))
-                c.execute("""INSERT INTO attendance (session_date, student_id, batch, status, matched_by, uploaded_at,
-                             uploaded_by, cohort_id) VALUES (?, ?, ?, ?, 'edited by hand', ?, ?, ?)
-                             ON CONFLICT (session_date, student_id) DO UPDATE SET status = excluded.status,
+                b = c.fetch("SELECT batch FROM students WHERE cohort_id = ? AND student_id = ?", (co, sid))
+                c.execute("""INSERT INTO attendance (cohort_id, session_date, student_id, batch, status, matched_by,
+                             uploaded_at, uploaded_by) VALUES (?, ?, ?, ?, ?, 'edited by hand', ?, ?)
+                             ON CONFLICT (cohort_id, session_date, student_id) DO UPDATE SET status = excluded.status,
                              matched_by = excluded.matched_by, uploaded_at = excluded.uploaded_at,
                              uploaded_by = excluded.uploaded_by""",
-                          (d, sid, (b[0]["batch"] if b else "") or "", status, now(), (by or "")[:100], cohort))
-                self._log(c, by, cohort, "Attendance", f"{d} {sid}", "set", status)
+                          (co, d, sid, (b[0]["batch"] if b else "") or "", status, now(), (by or "")[:100]))
+                self._log(c, by, co, "Attendance", f"{d} {sid}", "set", status)
             return len(changes)
         return self.tx(f)
 
     def save_outside_attendance(self, session_date, batches, recs, by, cohort=None):
-        """Replace the not-on-roster attendance of one class date for the report's batches with recs
+        """Replace a cohort's not-on-roster attendance of one class date for the report's batches with recs
         (attendance.outside_records output)."""
-        t = now()
+        co, t = self._co(cohort), now()
 
         def f(c):
             for b in sorted(set(batches)):
-                if cohort:
-                    c.execute(f"DELETE FROM attendance_outside WHERE session_date = ? AND batch = ? AND "
-                              f"{self._in_cohort()}", (session_date, b, cohort))
-                else:
-                    c.execute("DELETE FROM attendance_outside WHERE session_date = ? AND batch = ?", (session_date, b))
+                c.execute("DELETE FROM attendance_outside WHERE cohort_id = ? AND session_date = ? AND batch = ?",
+                          (co, session_date, b))
             for r in recs:
-                c.execute("""INSERT INTO attendance_outside (session_date, person_key, batch, status, pct,
-                             source_name, source_email, report_id, uploaded_at, uploaded_by, cohort_id)
+                c.execute("""INSERT INTO attendance_outside (cohort_id, session_date, person_key, batch, status, pct,
+                             source_name, source_email, report_id, uploaded_at, uploaded_by)
                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (session_date, person_key) DO UPDATE SET batch = excluded.batch,
+                             ON CONFLICT (cohort_id, session_date, person_key) DO UPDATE SET batch = excluded.batch,
                              status = excluded.status, pct = excluded.pct, source_name = excluded.source_name,
                              source_email = excluded.source_email, report_id = excluded.report_id,
-                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by,
-                             cohort_id = COALESCE(excluded.cohort_id, attendance_outside.cohort_id)""",
-                          (session_date, r["person_key"], r["batch"], r["status"], r.get("pct"),
-                           r.get("source_name"), r.get("source_email"), r.get("report_id"), t, by, cohort))
+                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by""",
+                          (co, session_date, r["person_key"], r["batch"], r["status"], r.get("pct"),
+                           r.get("source_name"), r.get("source_email"), r.get("report_id"), t, by))
             return len(recs)
         return self.tx(f)
 
-    def outside_attendance(self):
-        return self.rows("SELECT session_date, person_key, batch, status, pct, source_name, source_email, report_id, "
-                         "cohort_id FROM attendance_outside ORDER BY session_date, person_key")
+    def outside_attendance(self, cohort=None):
+        sql = ("SELECT session_date, person_key, batch, status, pct, source_name, source_email, report_id, cohort_id "
+               "FROM attendance_outside")
+        if cohort:
+            return self.rows(sql + " WHERE cohort_id = ? ORDER BY session_date, person_key", (cohort,))
+        return self.rows(sql + " ORDER BY session_date, person_key")
 
-    def adopt_outside_attendance(self, sid, person_keys, by):
-        """Move the not-on-roster attendance of person_keys to roster learner sid (after they join the roster).
-        An existing 'Absent' for the same date is replaced; any other existing record is kept."""
-        keys = sorted({k for k in person_keys if k})
+    def adopt_outside_attendance(self, sid, person_keys, by, cohort=None):
+        """Move a cohort's not-on-roster attendance of person_keys to roster learner sid (after they join the
+        roster). An existing 'Absent' for the same date is replaced; any other existing record is kept."""
+        keys, co = sorted({k for k in person_keys if k}), self._co(cohort)
         if not keys:
             return 0
         t = now()
 
         def f(c):
-            r = c.fetch("SELECT batch, cohort_id FROM students WHERE student_id = ?", (sid,))
+            r = c.fetch("SELECT batch FROM students WHERE cohort_id = ? AND student_id = ?", (co, sid))
             batch = (r[0]["batch"] if r else "") or ""
-            co = (r[0]["cohort_id"] if r else None)
             marks = ", ".join("?" for _ in keys)
-            rows = c.fetch(f"SELECT * FROM attendance_outside WHERE person_key IN ({marks})", tuple(keys))
+            rows = c.fetch(f"SELECT * FROM attendance_outside WHERE cohort_id = ? AND person_key IN ({marks})",
+                           (co,) + tuple(keys))
             for x in rows:
-                c.execute("""INSERT INTO attendance (session_date, student_id, batch, status, pct, matched_by,
-                             source_name, source_email, uploaded_at, uploaded_by, cohort_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (session_date, student_id) DO UPDATE SET status = excluded.status,
+                c.execute("""INSERT INTO attendance (cohort_id, session_date, student_id, batch, status, pct, matched_by,
+                             source_name, source_email, uploaded_at, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             ON CONFLICT (cohort_id, session_date, student_id) DO UPDATE SET status = excluded.status,
                              pct = excluded.pct, matched_by = excluded.matched_by,
                              source_name = excluded.source_name, source_email = excluded.source_email,
                              uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by
                              WHERE attendance.status = 'Absent'""",
-                          (x["session_date"], sid, batch, x["status"], x["pct"], "linked by hand",
-                           x["source_name"], x["source_email"], t, by, co))
-            c.execute(f"DELETE FROM attendance_outside WHERE person_key IN ({marks})", tuple(keys))
+                          (co, x["session_date"], sid, batch, x["status"], x["pct"], "linked by hand",
+                           x["source_name"], x["source_email"], t, by))
+            c.execute(f"DELETE FROM attendance_outside WHERE cohort_id = ? AND person_key IN ({marks})",
+                      (co,) + tuple(keys))
             return len(rows)
         return self.tx(f)
-
-    def student(self, sid):
-        r = self.rows("SELECT student_id, name, batch, email, cohort_id FROM students WHERE student_id = ?", (sid,))
-        return r[0] if r else None
 
     # ------------------------------------------------------------ cases
     def save_case(self, key, key_bytes, file_name, cohort=None):
@@ -869,51 +925,57 @@ class DB:
         r = self.rows("SELECT key_b64 FROM cases WHERE case_id = ?", (case_id,))
         return base64.b64decode(r[0]["key_b64"]) if r else None
 
-    def case_eval_count(self, case_id):
+    def case_eval_count(self, case_id, cohort=None):
+        """Evaluated returns of a case (in one cohort, or in all of them)."""
+        if cohort:
+            return self.rows("SELECT COUNT(*) AS n FROM evaluations WHERE case_id = ? AND cohort_id = ?",
+                             (case_id, cohort))[0]["n"]
         return self.rows("SELECT COUNT(*) AS n FROM evaluations WHERE case_id = ?", (case_id,))[0]["n"]
 
     # ------------------------------------------------------------ evaluations
-    def evaluated(self, case_id):
-        return {r["student_id"] for r in self.rows("SELECT student_id FROM evaluations WHERE case_id = ?", (case_id,))}
+    def evaluated(self, case_id, cohort=None):
+        return {r["student_id"] for r in self.rows("SELECT student_id FROM evaluations WHERE case_id = ? AND "
+                                                   "cohort_id = ?", (case_id, self._co(cohort)))}
 
     def save_evaluation(self, sid, case_id, file_name, m, rows, key_hash, by, source_format="", notes="",
                         fingerprints=None, on_time=None, cohort=None):
-        """m: metrics dict from metrics.return_metrics; rows: graded rows. Saved atomically.
+        """m: metrics dict from metrics.return_metrics; rows: graded rows. Saved atomically, in the cohort.
         on_time: True / False sets the submission status; None keeps the status already saved (re-evaluating
         a return never resets it)."""
+        co = self._co(cohort)
         keep = [r for r in rows if r["Result"] != "Correct" or r.get("Needs Review")]
-        mistakes = [(sid, case_id, int(r["Step"]), r["Category"], str(r["Form"]), str(r["Line"]), r["Description"],
-                     _to_text(r["Correct Value"]), _to_text(r["Student Value"]), r["Marks"], r["Awarded"], r["Result"],
-                     r["Feedback"], r.get("Note", ""), int(bool(r.get("Critical"))), int(bool(r.get("Needs Review"))))
-                    for r in keep]
+        mistakes = [(co, sid, case_id, int(r["Step"]), r["Category"], str(r["Form"]), str(r["Line"]),
+                     r["Description"], _to_text(r["Correct Value"]), _to_text(r["Student Value"]), r["Marks"],
+                     r["Awarded"], r["Result"], r["Feedback"], r.get("Note", ""), int(bool(r.get("Critical"))),
+                     int(bool(r.get("Needs Review")))) for r in keep]
 
         def write(c):
             if on_time is not None:
-                self._log_status(c, sid, case_id, bool(on_time), by, "set while evaluating")
-            c.execute("""INSERT INTO evaluations (student_id, case_id, file_name, score, out_of, pct, file_ready, bottom_line,
-                        errors, critical_errors, unexpected, needs_review, key_hash, evaluated_at, evaluated_by,
-                        source_format, reader_notes, on_time, cohort_id)
+                self._log_status(c, sid, case_id, bool(on_time), by, "set while evaluating", co)
+            c.execute("""INSERT INTO evaluations (cohort_id, student_id, case_id, file_name, score, out_of, pct,
+                        file_ready, bottom_line, errors, critical_errors, unexpected, needs_review, key_hash,
+                        evaluated_at, evaluated_by, source_format, reader_notes, on_time)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT (student_id, case_id) DO UPDATE SET file_name = excluded.file_name, score = excluded.score,
-                        out_of = excluded.out_of, pct = excluded.pct, file_ready = excluded.file_ready,
-                        bottom_line = excluded.bottom_line, errors = excluded.errors,
+                        ON CONFLICT (cohort_id, student_id, case_id) DO UPDATE SET file_name = excluded.file_name,
+                        score = excluded.score, out_of = excluded.out_of, pct = excluded.pct,
+                        file_ready = excluded.file_ready, bottom_line = excluded.bottom_line, errors = excluded.errors,
                         critical_errors = excluded.critical_errors, unexpected = excluded.unexpected,
                         needs_review = excluded.needs_review, key_hash = excluded.key_hash,
                         evaluated_at = excluded.evaluated_at, evaluated_by = excluded.evaluated_by,
                         source_format = excluded.source_format, reader_notes = excluded.reader_notes,
-                        on_time = COALESCE(excluded.on_time, evaluations.on_time),
-                        cohort_id = COALESCE(excluded.cohort_id, evaluations.cohort_id)""",
-                      (sid, case_id, file_name[:500], m["score"], m["out_of"], m["pct"], int(m["file_ready"]),
+                        on_time = COALESCE(excluded.on_time, evaluations.on_time)""",
+                      (co, sid, case_id, file_name[:500], m["score"], m["out_of"], m["pct"], int(m["file_ready"]),
                        None if m["bottom_line"] is None else int(m["bottom_line"]), m["errors"], m["critical_errors"],
                        m["unexpected"], m["needs_review"], key_hash, now(), by, source_format, (notes or "")[:2000],
-                       None if on_time is None else int(bool(on_time)), cohort))
-            c.execute("DELETE FROM mistakes WHERE student_id = ? AND case_id = ?", (sid, case_id))
+                       None if on_time is None else int(bool(on_time))))
+            c.execute("DELETE FROM mistakes WHERE cohort_id = ? AND student_id = ? AND case_id = ?", (co, sid, case_id))
             if mistakes:
-                c.executemany("""INSERT INTO mistakes (student_id, case_id, step, category, form, line, description,
-                                 correct_value, student_value, marks, awarded, result, feedback, note, critical,
-                                 needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", mistakes)
+                c.executemany("""INSERT INTO mistakes (cohort_id, student_id, case_id, step, category, form, line,
+                                 description, correct_value, student_value, marks, awarded, result, feedback, note,
+                                 critical, needs_review) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                              mistakes)
             if fingerprints is not None:
-                self._write_fingerprints(c, sid, case_id, fingerprints)
+                self._write_fingerprints(c, sid, case_id, fingerprints, co)
         self.tx(write)
 
     # ------------------------------------------------------------ evaluation run history
@@ -921,7 +983,8 @@ class DB:
     MAX_RUN_DETAIL = 3_000_000                  # characters of JSON kept per run
 
     def save_run(self, run):
-        """run: dict with the RUN_COLS fields and 'detail' (a JSON-able dict). Long details are trimmed."""
+        """run: dict with the RUN_COLS fields, 'cohort_id' and 'detail' (a JSON-able dict). Long details are
+        trimmed."""
         import json
         detail = json.dumps(run.get("detail") or {}, default=str)
         if len(detail) > self.MAX_RUN_DETAIL:
@@ -936,7 +999,7 @@ class DB:
                  (run["run_id"], run["started_at"], run["finished_at"], run["kind"], run.get("case_id") or "",
                   (run.get("run_by") or "")[:100], int(run.get("files") or 0), int(run.get("evaluated") or 0),
                   int(run.get("skipped") or 0), int(run.get("failed") or 0), int(run.get("warnings") or 0), detail,
-                  run.get("cohort_id")))
+                  self._co(run.get("cohort_id"))))
 
     def runs(self, case_id=None, since=None, limit=1000, cohort=None):
         sql, p = f"SELECT {self.RUN_COLS} FROM eval_runs WHERE 1 = 1", []
@@ -986,113 +1049,118 @@ class DB:
         else:
             self.run("DELETE FROM eval_runs")
 
-    def _rename_in_runs(self, c, old, new):
-        """A corrected Student ID: update it in stored run details too."""
+    def _edit_runs(self, c, cohort, fn):
+        """Apply fn(rows) -> new rows (or None = unchanged) to the stored run details of one cohort (all if None)."""
         import json
-        for r in c.fetch("SELECT run_id, detail FROM eval_runs"):
+        sql, p = "SELECT run_id, detail FROM eval_runs", ()
+        if cohort:
+            sql, p = sql + f" WHERE {self._in_cohort()}", (cohort,)
+        for r in c.fetch(sql, p):
             try:
                 d = json.loads(r["detail"] or "{}")
             except ValueError:
                 continue
-            hit = False
-            for x in d.get("rows") or []:
-                if isinstance(x, dict) and str(x.get("Student ID") or "").upper() == old.upper():
-                    x["Student ID"], hit = new, True
-            if hit:
+            new = fn(d.get("rows") or [])
+            if new is not None:
+                d["rows"] = new
                 c.execute("UPDATE eval_runs SET detail = ? WHERE run_id = ?", (json.dumps(d, default=str), r["run_id"]))
 
-    def _scrub_runs(self, c, ids):
-        """Remove the given students' rows from stored run details (when their data is erased)."""
-        import json
+    def _rename_in_runs(self, c, old, new, cohort=None):
+        """A corrected Student ID: update it in the cohort's stored run details too."""
+        def fn(rows):
+            hit = False
+            for x in rows:
+                if isinstance(x, dict) and str(x.get("Student ID") or "").upper() == old.upper():
+                    x["Student ID"], hit = new, True
+            return rows if hit else None
+        self._edit_runs(c, cohort, fn)
+
+    def _scrub_runs(self, c, ids, cohort=None):
+        """Remove the given students' rows from the cohort's stored run details (when their data is erased)."""
         ids = {str(i).upper() for i in ids}
         if not ids:
             return
-        for r in c.fetch("SELECT run_id, detail FROM eval_runs"):
-            try:
-                d = json.loads(r["detail"] or "{}")
-            except ValueError:
-                continue
-            rows = d.get("rows") or []
+
+        def fn(rows):
             keep = [x for x in rows if str(x.get("Student ID") or "").upper() not in ids]
-            if len(keep) != len(rows):
-                d["rows"] = keep
-                c.execute("UPDATE eval_runs SET detail = ? WHERE run_id = ?", (json.dumps(d, default=str),
-                                                                                r["run_id"]))
+            return keep if len(keep) != len(rows) else None
+        self._edit_runs(c, cohort, fn)
 
     # ------------------------------------------------------------ on-time submission
     @staticmethod
     def _status(v):
         return "Not set" if v is None else ("On time" if int(v) else "Late")
 
-    def _log_status(self, c, sid, case_id, on_time, by, reason):
+    def _log_status(self, c, sid, case_id, on_time, by, reason, cohort):
         """Record a status change (only when it really changes) in submission_log."""
-        r = c.fetch("SELECT on_time FROM evaluations WHERE student_id = ? AND case_id = ?", (sid, case_id))
+        r = c.fetch("SELECT on_time FROM evaluations WHERE cohort_id = ? AND student_id = ? AND case_id = ?",
+                    (cohort, sid, case_id))
         if not r:
             return True                      # first evaluation of this return: nothing to record yet
         old = r[0]["on_time"]
         if old is not None and int(old) == int(on_time):
             return False
-        c.execute("INSERT INTO submission_log (student_id, case_id, old_status, new_status, changed_by, reason, "
-                  "changed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                  (sid, case_id, self._status(old), self._status(on_time),
-                   (by or "")[:100], (reason or "")[:300], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")))
+        c.execute("INSERT INTO submission_log (cohort_id, student_id, case_id, old_status, new_status, changed_by, "
+                  "reason, changed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                  (cohort, sid, case_id, self._status(old), self._status(on_time), (by or "")[:100],
+                   (reason or "")[:300], datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")))
         return True
 
-    def set_on_time(self, changes, by, reason):
+    def set_on_time(self, changes, by, reason, cohort=None):
         """changes: list of (student_id, case_id, True/False). Only evaluated returns can be changed.
         All changes are saved together; returns how many statuses actually changed."""
+        co = self._co(cohort)
+
         def f(c):
             n = 0
             for sid, case_id, ok in changes:
-                if not c.fetch("SELECT 1 AS x FROM evaluations WHERE student_id = ? AND case_id = ?", (sid, case_id)):
+                if not c.fetch("SELECT 1 AS x FROM evaluations WHERE cohort_id = ? AND student_id = ? AND case_id = ?",
+                               (co, sid, case_id)):
                     continue
-                if self._log_status(c, sid, case_id, bool(ok), by, reason):
-                    c.execute("UPDATE evaluations SET on_time = ? WHERE student_id = ? AND case_id = ?",
-                              (int(bool(ok)), sid, case_id))
+                if self._log_status(c, sid, case_id, bool(ok), by, reason, co):
+                    c.execute("UPDATE evaluations SET on_time = ? WHERE cohort_id = ? AND student_id = ? AND "
+                              "case_id = ?", (int(bool(ok)), co, sid, case_id))
                     n += 1
             return n
         return self.tx(f)
 
-    def status_history(self, case_id=None, student_id=None, limit=500):
+    def status_history(self, case_id=None, student_id=None, limit=500, cohort=None):
         sql, p = "SELECT * FROM submission_log WHERE 1 = 1", []
-        if case_id:
-            sql += " AND case_id = ?"
-            p.append(case_id)
-        if student_id:
-            sql += " AND student_id = ?"
-            p.append(student_id)
+        for col, v in (("cohort_id", cohort), ("case_id", case_id), ("student_id", student_id)):
+            if v:
+                sql += f" AND {col} = ?"
+                p.append(v)
         return self.rows(sql + f" ORDER BY changed_at DESC LIMIT {int(limit)}", tuple(p))
 
     # ------------------------------------------------------------ MCQ tests
     def save_mcq(self, recs, by, cohort=None):
-        """recs: list of (student_id, test_no, marks). Replaces those (student, test) marks. marks None deletes."""
-        t = now()
+        """recs: list of (student_id, test_no, marks). Replaces those (student, test) marks in the cohort.
+        marks None deletes."""
+        co, t = self._co(cohort), now()
 
         def f(c):
             for s_, n, m in recs:
                 if m is None:
-                    c.execute("DELETE FROM mcq_scores WHERE student_id = ? AND test_no = ?", (s_, int(n)))
+                    c.execute("DELETE FROM mcq_scores WHERE cohort_id = ? AND student_id = ? AND test_no = ?",
+                              (co, s_, int(n)))
                     continue
-                c.execute("""INSERT INTO mcq_scores (student_id, test_no, marks, uploaded_at, uploaded_by, cohort_id)
+                c.execute("""INSERT INTO mcq_scores (cohort_id, student_id, test_no, marks, uploaded_at, uploaded_by)
                              VALUES (?, ?, ?, ?, ?, ?)
-                             ON CONFLICT (student_id, test_no) DO UPDATE SET marks = excluded.marks,
-                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by,
-                             cohort_id = COALESCE(excluded.cohort_id, mcq_scores.cohort_id)""",
-                          (s_, int(n), float(m), t, (by or "")[:100], cohort))
+                             ON CONFLICT (cohort_id, student_id, test_no) DO UPDATE SET marks = excluded.marks,
+                             uploaded_at = excluded.uploaded_at, uploaded_by = excluded.uploaded_by""",
+                          (co, s_, int(n), float(m), t, (by or "")[:100]))
         if recs:
             self.tx(f)
 
-    def mcq_scores(self):
-        return self.rows("SELECT student_id, test_no, marks, uploaded_at, uploaded_by, cohort_id FROM mcq_scores "
-                         "ORDER BY student_id, test_no")
+    def mcq_scores(self, cohort=None):
+        sql = "SELECT student_id, test_no, marks, uploaded_at, uploaded_by, cohort_id FROM mcq_scores"
+        if cohort:
+            return self.rows(sql + " WHERE cohort_id = ? ORDER BY student_id, test_no", (cohort,))
+        return self.rows(sql + " ORDER BY student_id, test_no")
 
-    def erase_mcq_test(self, test_no, cohort=None, ids=None):
-        """Remove one MCQ test's marks (only the given learners' when ids is given)."""
-        if ids is None:
-            self.run("DELETE FROM mcq_scores WHERE test_no = ?", (int(test_no),))
-            return
-        self.tx(lambda c: [c.execute("DELETE FROM mcq_scores WHERE test_no = ? AND student_id = ?", (int(test_no), i))
-                           for i in ids])
+    def erase_mcq_test(self, test_no, cohort=None):
+        """Remove one MCQ test's marks of a cohort."""
+        self.run("DELETE FROM mcq_scores WHERE cohort_id = ? AND test_no = ?", (self._co(cohort), int(test_no)))
 
     # ------------------------------------------------------------ settings / mock returns in the final score
     def settings(self):
@@ -1127,67 +1195,74 @@ class DB:
 
     # ------------------------------------------------------------ integrity fingerprints
     @staticmethod
-    def _write_fingerprints(c, sid, case_id, fps):
-        c.execute("DELETE FROM fingerprints WHERE student_id = ? AND case_id = ?", (sid, case_id))
-        rows = list({(k, str(v)[:200]): (sid, case_id, k, str(v)[:200], str(d or "")[:300])
+    def _write_fingerprints(c, sid, case_id, fps, cohort):
+        c.execute("DELETE FROM fingerprints WHERE cohort_id = ? AND student_id = ? AND case_id = ?",
+                  (cohort, sid, case_id))
+        rows = list({(k, str(v)[:200]): (cohort, sid, case_id, k, str(v)[:200], str(d or "")[:300])
                      for k, v, d in fps}.values())
         if rows:
-            c.executemany("INSERT INTO fingerprints (student_id, case_id, kind, value, detail) VALUES (?, ?, ?, ?, ?)",
-                          rows)
+            c.executemany("INSERT INTO fingerprints (cohort_id, student_id, case_id, kind, value, detail) "
+                          "VALUES (?, ?, ?, ?, ?, ?)", rows)
 
     def save_fingerprints(self, sid, case_id, fps):
-        """Fingerprints without an evaluation (the trainer's correct return, sid = integrity.TRAINER)."""
-        self.tx(lambda c: self._write_fingerprints(c, sid, case_id, fps))
+        """Fingerprints without an evaluation: the trainer's correct return (sid = integrity.TRAINER), shared by
+        every cohort that uses the case."""
+        self.tx(lambda c: self._write_fingerprints(c, sid, case_id, fps, ANY_COHORT))
 
-    def fingerprints(self, case_ids=None):
-        sql = "SELECT student_id, case_id, kind, value, detail FROM fingerprints"
+    def fingerprints(self, case_ids=None, cohort=None):
+        """Fingerprints of the cases: one cohort's learners plus the trainer's (cohort None: everything)."""
+        sql, p, where = "SELECT student_id, case_id, kind, value, detail FROM fingerprints", [], []
         if case_ids:
-            marks = ", ".join("?" for _ in case_ids)
-            return self.rows(f"{sql} WHERE case_id IN ({marks})", tuple(case_ids))
-        return self.rows(sql)
+            where.append(f"case_id IN ({', '.join('?' for _ in case_ids)})")
+            p += list(case_ids)
+        if cohort:
+            where.append("cohort_id IN (?, ?)")
+            p += [cohort, ANY_COHORT]
+        return self.rows(sql + (" WHERE " + " AND ".join(where) if where else ""), tuple(p))
 
-    def evaluations(self, student_id=None):
+    def evaluations(self, student_id=None, cohort=None):
         sql = """SELECT e.*, s.name, s.batch FROM evaluations e
-                 LEFT JOIN students s ON s.student_id = e.student_id"""
+                 LEFT JOIN students s ON s.cohort_id = e.cohort_id AND s.student_id = e.student_id WHERE 1 = 1"""
+        p = []
+        if cohort:
+            sql += " AND e.cohort_id = ?"
+            p.append(cohort)
         if student_id:
-            return self.rows(sql + " WHERE e.student_id = ? ORDER BY e.case_id", (student_id,))
-        return self.rows(sql + " ORDER BY e.case_id, e.student_id")
+            sql += " AND e.student_id = ?"
+            p.append(student_id)
+        return self.rows(sql + " ORDER BY e.case_id, e.student_id", tuple(p))
 
-    def mistakes(self, sid=None, case_id=None):
+    def mistakes(self, sid=None, case_id=None, cohort=None):
         sql, p = "SELECT * FROM mistakes WHERE 1 = 1", []
-        if sid:
-            sql += " AND student_id = ?"
-            p.append(sid)
-        if case_id:
-            sql += " AND case_id = ?"
-            p.append(case_id)
+        for col, v in (("cohort_id", cohort), ("student_id", sid), ("case_id", case_id)):
+            if v:
+                sql += f" AND {col} = ?"
+                p.append(v)
         return self.rows(sql + " ORDER BY case_id, step", tuple(p))
 
     def reassign_evaluation(self, sid, case_id, new_sid, by="", cohort=None):
         """A return marked under the wrong Student ID: move its result (score, mistakes, status, integrity data)
-        to the right learner. Refused if that learner already has a result for this mock return."""
-        new_sid = (new_sid or "").strip().upper()
+        to the right learner of the same cohort. Refused if that learner already has a result for this mock."""
+        new_sid, co = (new_sid or "").strip().upper(), self._co(cohort)
 
         def f(c):
-            if c.fetch("SELECT 1 AS x FROM evaluations WHERE student_id = ? AND case_id = ?", (new_sid, case_id)):
+            if c.fetch("SELECT 1 AS x FROM evaluations WHERE cohort_id = ? AND student_id = ? AND case_id = ?",
+                       (co, new_sid, case_id)):
                 raise ValueError(f"{new_sid} already has a result for {case_id}. Delete one of them first.")
             for tb in ("evaluations", "mistakes", "fingerprints", "submission_log"):
-                c.execute(f"UPDATE {tb} SET student_id = ? WHERE student_id = ? AND case_id = ?", (new_sid, sid, case_id))
-            co = c.fetch("SELECT cohort_id FROM students WHERE student_id = ?", (new_sid,))
-            if co and co[0]["cohort_id"]:
-                c.execute("UPDATE evaluations SET cohort_id = ? WHERE student_id = ? AND case_id = ?",
-                          (co[0]["cohort_id"], new_sid, case_id))
-            self._log(c, by, cohort, "Result", f"{sid} / {case_id}", "moved to", new_sid)
+                c.execute(f"UPDATE {tb} SET student_id = ? WHERE cohort_id = ? AND student_id = ? AND case_id = ?",
+                          (new_sid, co, sid, case_id))
+            self._log(c, by, co, "Result", f"{sid} / {case_id}", "moved to", new_sid)
         self.tx(f)
 
     def delete_evaluation(self, sid, case_id, by="", cohort=None):
+        co = self._co(cohort)
+
         def f(c):
             if by:
-                self._log(c, by, cohort, "Result", f"{sid} / {case_id}", "deleted")
-            c.execute("DELETE FROM mistakes WHERE student_id = ? AND case_id = ?", (sid, case_id))
-            c.execute("DELETE FROM fingerprints WHERE student_id = ? AND case_id = ?", (sid, case_id))
-            c.execute("DELETE FROM submission_log WHERE student_id = ? AND case_id = ?", (sid, case_id))
-            c.execute("DELETE FROM evaluations WHERE student_id = ? AND case_id = ?", (sid, case_id))
+                self._log(c, by, co, "Result", f"{sid} / {case_id}", "deleted")
+            for tb in ("mistakes", "fingerprints", "submission_log", "evaluations"):
+                c.execute(f"DELETE FROM {tb} WHERE cohort_id = ? AND student_id = ? AND case_id = ?", (co, sid, case_id))
         self.tx(f)
 
     # ------------------------------------------------------------ erasing data (each one atomic)
@@ -1197,96 +1272,74 @@ class DB:
                     for t in ("students", "cases", "evaluations", "mistakes")}
         return self.tx(f)
 
-    def batches(self):
+    def batches(self, cohort=None):
+        if cohort:
+            return [r["batch"] for r in self.rows("SELECT DISTINCT batch FROM students WHERE cohort_id = ? "
+                                                  "ORDER BY batch", (cohort,))]
         return [r["batch"] for r in self.rows("SELECT DISTINCT batch FROM students ORDER BY batch")]
 
-    def erase_case_results(self, case_id, ids=None):
-        """Delete all evaluations of a case (only these learners' when ids is given); keep the answer key (and the
-        trainer's fingerprints)."""
-        if ids is not None:
-            def g(c):
-                for sid in ids:
-                    for tb in ("fingerprints", "mistakes", "submission_log", "evaluations"):
-                        c.execute(f"DELETE FROM {tb} WHERE case_id = ? AND student_id = ?", (case_id, sid))
-            self.tx(g)
-            return
-
+    def erase_case_results(self, case_id, cohort=None):
+        """Delete a case's evaluations (of one cohort, or of all); keep the answer key and the trainer's
+        fingerprints."""
         def f(c):
-            c.execute("DELETE FROM fingerprints WHERE case_id = ? AND student_id <> '#TRAINER'", (case_id,))
-            c.execute("DELETE FROM mistakes WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM submission_log WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM evaluations WHERE case_id = ?", (case_id,))
+            for tb in ("fingerprints", "mistakes", "submission_log", "evaluations"):
+                if cohort:
+                    c.execute(f"DELETE FROM {tb} WHERE case_id = ? AND cohort_id = ?", (case_id, cohort))
+                else:
+                    c.execute(f"DELETE FROM {tb} WHERE case_id = ? AND cohort_id <> ?", (case_id, ANY_COHORT))
         self.tx(f)
 
     def erase_case(self, case_id):
-        """Delete a case's answer key and all its evaluations."""
+        """Delete a case's answer key and all its evaluations in every cohort."""
         def f(c):
-            c.execute("DELETE FROM fingerprints WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM mistakes WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM submission_log WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM evaluations WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM eval_runs WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM cohort_cases WHERE case_id = ?", (case_id,))
-            c.execute("DELETE FROM cases WHERE case_id = ?", (case_id,))
+            for tb in ("fingerprints", "mistakes", "submission_log", "evaluations", "eval_runs", "cohort_cases",
+                       "cases"):
+                c.execute(f"DELETE FROM {tb} WHERE case_id = ?", (case_id,))
         self.tx(f)
 
-    @staticmethod
-    def _erase_student(c, sid):
-        for tb in ("mistakes", "fingerprints", "submission_log", "mcq_scores", "attendance", "evaluations",
-                   "students"):
-            c.execute(f"DELETE FROM {tb} WHERE student_id = ?", (sid,))
+    def _erase_student(self, c, sid, cohort):
+        for tb in self.LEARNER_TABLES + ("students",):
+            c.execute(f"DELETE FROM {tb} WHERE cohort_id = ? AND student_id = ?", (cohort, sid))
 
     def erase_student(self, sid, by="", cohort=None):
-        """Delete a student from the roster with all their evaluations."""
-        def f(c):
-            self._erase_student(c, sid)
-            self._scrub_runs(c, [sid])
-            if by:
-                self._log(c, by, cohort, "Learner", sid, "erased")
-        self.tx(f)
+        """Delete a learner from the cohort's roster with all their results in that cohort."""
+        self.erase_students([sid], by=by, cohort=cohort)
 
     def erase_students(self, ids, by="", cohort=None):
-        """Delete several learners (roster entry and all results) in one go."""
+        """Delete several learners of a cohort (roster entry and all results there) in one go."""
+        co = self._co(cohort)
+
         def f(c):
             for sid in ids:
-                self._erase_student(c, sid)
-            self._scrub_runs(c, ids)
-            self._log(c, by, cohort, "Learner", ", ".join(ids)[:200], "erased", f"{len(ids)} learner(s)")
+                self._erase_student(c, sid, co)
+            self._scrub_runs(c, ids, co)
+            if by:
+                self._log(c, by, co, "Learner", ", ".join(ids)[:200], "erased", f"{len(ids)} learner(s)")
         if ids:
             self.tx(f)
 
     def erase_batch(self, batch, roster_too=True, cohort=None):
-        """Delete all evaluations of a batch's students (and the students themselves if roster_too).
-        With a cohort, only that cohort's batch of this name."""
-        sub, p = "SELECT student_id FROM students WHERE batch = ?", (batch,)
-        if cohort:
-            sub, p = sub + f" AND {self._in_cohort()}", (batch, cohort)
+        """Delete all results of a cohort's batch (and its learners if roster_too)."""
+        co = self._co(cohort)
+        sub, p = "SELECT student_id FROM students WHERE cohort_id = ? AND batch = ?", (co, batch)
 
         def f(c):
-            self._scrub_runs(c, [r["student_id"] for r in c.fetch(sub, p)])
-            for tb in ("mistakes", "fingerprints", "submission_log", "mcq_scores", "attendance", "evaluations"):
-                c.execute(f"DELETE FROM {tb} WHERE student_id IN ({sub})", p)
+            self._scrub_runs(c, [r["student_id"] for r in c.fetch(sub, p)], co)
+            for tb in self.LEARNER_TABLES:
+                c.execute(f"DELETE FROM {tb} WHERE cohort_id = ? AND student_id IN ({sub})", (co,) + p)
             if roster_too:
-                c.execute(f"DELETE FROM students WHERE student_id IN ({sub})", p)
-                if cohort:
-                    c.execute("DELETE FROM batches WHERE cohort_id = ? AND name = ?", (cohort, batch))
+                c.execute("DELETE FROM students WHERE cohort_id = ? AND batch = ?", p)
+                c.execute("DELETE FROM batches WHERE cohort_id = ? AND name = ?", p)
         self.tx(f)
 
     def erase_unlisted(self, cohort=None):
-        """Delete evaluations of student IDs that are not on the roster (only those recorded under the cohort, when
-        a cohort is given)."""
-        sub = "SELECT student_id FROM students"
-        ev = f"SELECT student_id FROM evaluations WHERE student_id NOT IN ({sub})"
-        p = ()
-        if cohort:
-            ev, p = ev + f" AND {self._in_cohort()}", (cohort,)
+        """Delete a cohort's results of student IDs that are not on its roster."""
+        co = self._co(cohort)
+        sub = "SELECT student_id FROM students WHERE cohort_id = ?"
 
         def f(c):
-            for tb in ("mistakes", "fingerprints", "submission_log", "mcq_scores"):
-                c.execute(f"DELETE FROM {tb} WHERE student_id IN ({ev}) AND student_id <> '#TRAINER'", p)
-            if not cohort:
-                c.execute(f"DELETE FROM mcq_scores WHERE student_id NOT IN ({sub})")
-            c.execute(f"DELETE FROM evaluations WHERE student_id IN ({ev})", p)
+            for tb in ("mistakes", "fingerprints", "submission_log", "mcq_scores", "evaluations"):
+                c.execute(f"DELETE FROM {tb} WHERE cohort_id = ? AND student_id NOT IN ({sub})", (co, co))
         self.tx(f)
 
     def erase_all(self):

@@ -57,19 +57,13 @@ def _roster_upload(up):
                                                        if cem else " – no Email column.")
              + (f" New batch(es): {', '.join(new_b)}." if new_b else ""))
     st.dataframe(pd.DataFrame(recs[:20], columns=["Student ID", "Name", "Batch", "Email"]), hide_index=True)
-    elsewhere = {}
-    for r in recs:
-        oc = data.cohort_of(r[0])
-        if oc and oc != ctx.cohort:
-            elsewhere.setdefault(oc, []).append(r[0])
-    move_ok = True
-    if elsewhere:
-        txt = "; ".join(f"{len(v)} in {(data.cohort_info.get(k) or {}).get('name', k)} ({', '.join(v[:5])}"
-                        f"{'…' if len(v) > 5 else ''})" for k, v in elsewhere.items())
-        st.warning(f"Some learners in this file are already in another cohort: {txt}. Saving moves them – with their "
-                   f"results – into **{data.cohort['name']}**.", icon=":material/swap_horiz:")
-        move_ok = st.checkbox("Yes, move them into this cohort", key="roster_move_ok")
-    if st.button(f"Save roster to {data.cohort['name']}", type="primary", disabled=not move_ok):
+    again = [r[0] for r in recs if r[0] not in data.roster and data.other_cohorts(r[0])]
+    if again:
+        st.info(f"{len(again)} learner(s) in this file were also in an earlier cohort ({', '.join(again[:8])}"
+                f"{'…' if len(again) > 8 else ''}). They join **{data.cohort['name']}** fresh – no results, marks or "
+                "attendance come with them, and their earlier cohort keeps its own records.",
+                icon=":material/fiber_new:")
+    if st.button(f"Save roster to {data.cohort['name']}", type="primary"):
         ctx.db.upsert_students(recs, cohort=ctx.cohort, by=_who())
         ss.roster_n = ss.get("roster_n", 0) + 1
         saved("rs", f"Saved {len(recs)} learners")
@@ -107,10 +101,8 @@ def _roster_table():
         sid_ = str(r.get("Student ID") or "").strip().upper()
         if not sid_:
             problems.append("A new row has no Student ID.")
-        elif sid_ in data.all_roster:
-            oc = data.cohort_of(sid_)
-            problems.append(f"{sid_} is already on the roster" + ("" if oc == ctx.cohort else
-                            f" of {(data.cohort_info.get(oc) or {}).get('name', oc)} (move them with *Move learners*)."))
+        elif sid_ in data.roster:
+            problems.append(f"{sid_} is already on this cohort's roster.")
         if not str(r.get("Name") or "").strip():
             problems.append(f"{sid_ or 'A new row'} needs a name.")
     with_res = [d for d in deleted if n_res.get(d["Student ID"])]
@@ -159,15 +151,20 @@ def _roster_tools():
     others = [c for c in data.cohorts if c["cohort_id"] != ctx.cohort]
     with c2.popover("Move learners to another cohort", icon=":material/swap_horiz:", use_container_width=True,
                     disabled=not others):
-        st.caption("For a learner who switches intake. Their results, MCQ marks and attendance go with them.")
+        st.caption("For a learner who switches intake part-way and should keep their results, MCQ marks and "
+                   "attendance. (To start someone fresh in a new cohort, just add them to that cohort's roster.)")
         who = st.multiselect("Learners", ids, format_func=label.get, key="mv_ids")
         to = st.selectbox("To cohort", [c["cohort_id"] for c in others], key="mv_to",
                           format_func=lambda c: data.cohort_info[c]["name"])
         tb = [b["name"] for b in ctx.db.batches_of(to)] if to else []
         b = st.selectbox("Batch", tb + ["Unassigned"], key="mv_b")
         if st.button(f"Move {len(who)} learner(s)", type="primary", disabled=not who, key="mv_btn"):
-            ctx.db.move_students(who, to, b, by=_who())
-            saved("rs", f"Moved {len(who)} learner(s)")
+            try:
+                ctx.db.move_students(who, to, b, by=_who(), from_cohort=ctx.cohort)
+            except ValueError as e:
+                st.error(str(e))
+            else:
+                saved("rs", f"Moved {len(who)} learner(s)")
 
 
 

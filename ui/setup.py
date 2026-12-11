@@ -367,11 +367,12 @@ def _mcq():
             recs = []
         if recs:
             unknown = sorted({sid for sid, _, _ in recs} - set(data.roster))
-            away = [x for x in unknown if data.cohort_of(x)]
+            away = [x for x in unknown if data.other_cohorts(x)]
             if away:
-                st.warning(f"{len(away)} ID(s) belong to another cohort ({', '.join(away[:6])}"
-                           f"{'…' if len(away) > 6 else ''}). Their marks are saved with them and show in their cohort.",
+                st.warning(f"{len(away)} ID(s) are learners of another cohort, not this one ({', '.join(away[:6])}"
+                           f"{'…' if len(away) > 6 else ''}). Their marks are left out – switch cohort to upload them.",
                            icon=":material/swap_horiz:")
+                recs = [r for r in recs if r[0] not in away]
                 unknown = [x for x in unknown if x not in away]
             st.write(f"**{len(recs)}** marks for **{len({r[0] for r in recs})}** learners, test(s) "
                      f"{', '.join(map(str, sorted({t for _, t, _ in recs})))}.")
@@ -430,7 +431,7 @@ def _mcq_table(cfg):
             st.caption(f"Removes Test {t} marks of {data.cohort['name']} only.")
             if st.button(f"Remove Test {t}", type="primary", key="mq_rm_btn"):
                 ids = sorted({i for (i, tt) in marks if tt == t})
-                ctx.db.erase_mcq_test(t, ids=ids)
+                ctx.db.erase_mcq_test(t, cohort=ctx.cohort)
                 ctx.db.log_change(_who(), ctx.cohort, "MCQ marks", f"Test {t}", "removed", f"{len(ids)} marks")
                 saved("mq", f"Test {t} removed")
 

@@ -116,11 +116,8 @@ class Data:
     # -------------------------------------------------- every cohort
     @property
     def all_students(self):
+        """Every enrolment in every cohort (the same Student ID can appear once per cohort)."""
         return _once("all_students", ctx.db.students)
-
-    @property
-    def all_roster(self):
-        return _once("all_roster", lambda: {x["student_id"]: x for x in self.all_students})
 
     @property
     def all_evaluations(self):
@@ -131,17 +128,14 @@ class Data:
         """Every answer key saved, whichever cohort uses it."""
         return _once("library", ctx.db.cases)
 
-    def cohort_of(self, sid):
-        """Cohort id of a learner on any roster, else None."""
-        x = self.all_roster.get(sid)
-        return (x.get("cohort_id") or DEFAULT_COHORT) if x else None
+    def other_cohorts(self, sid):
+        """Names of the other cohorts this Student ID is enrolled in (oldest first)."""
+        order = {c["cohort_id"]: i for i, c in enumerate(self.cohorts)}
+        ids = sorted({x["cohort_id"] for x in self.all_students if x["student_id"] == sid} - {ctx.cohort},
+                     key=lambda c: order.get(c, 99))
+        return [(self.cohort_info.get(c) or {}).get("name", c) for c in ids]
 
-    def _scoped(self, rows):
-        """Rows of learners on this cohort's roster, plus rows of people on no roster recorded under this cohort."""
-        mine, every = self.roster, self.all_roster
-        return [r for r in rows if r["student_id"] in mine or (r["student_id"] not in every and _mine(r))]
-
-    # -------------------------------------------------- the working cohort
+    # -------------------------------------------------- the working cohort (every learner record carries its cohort)
     @property
     def students(self):
         return _once("students", lambda: [x for x in self.all_students if _mine(x)])
@@ -152,7 +146,7 @@ class Data:
 
     @property
     def evaluations(self):
-        return _once("evaluations", lambda: self._scoped(self.all_evaluations))
+        return _once("evaluations", lambda: ctx.db.evaluations(cohort=ctx.cohort))
 
     @property
     def cases(self):
@@ -183,15 +177,15 @@ class Data:
 
     @property
     def mcq(self):
-        return _once("mcq", lambda: self._scoped(ctx.db.mcq_scores()))
+        return _once("mcq", lambda: ctx.db.mcq_scores(ctx.cohort))
 
     @property
     def attendance(self):
-        return _once("attendance", lambda: [a for a in ctx.db.attendance() if a["student_id"] in self.roster])
+        return _once("attendance", lambda: ctx.db.attendance(ctx.cohort))
 
     @property
     def outside_attendance(self):
-        return _once("outside_attendance", lambda: [a for a in ctx.db.outside_attendance() if _mine(a)])
+        return _once("outside_attendance", lambda: ctx.db.outside_attendance(ctx.cohort))
 
     @property
     def outside_links(self):
@@ -200,10 +194,7 @@ class Data:
 
     @property
     def mistakes(self):
-        def read():
-            ids = {e["student_id"] for e in self.evaluations}
-            return [m for m in ctx.db.mistakes() if m["student_id"] in ids]
-        return _once("mistakes", read)
+        return _once("mistakes", lambda: ctx.db.mistakes(cohort=ctx.cohort))
 
     @property
     def batches(self):
@@ -280,8 +271,7 @@ def save_settings(values):
 
 def status_history(**kw):
     """Submission-status changes of this cohort's results."""
-    keys = {(e["student_id"], e["case_id"]) for e in data.evaluations}
-    return [h for h in ctx.db.status_history(**kw) if (h["student_id"], h["case_id"]) in keys]
+    return ctx.db.status_history(cohort=ctx.cohort, **kw)
 
 
 # ------------------------------------------------------------------ the course picture (shared by most pages)
@@ -377,7 +367,8 @@ def integrity(case_ids, evidence=None, min_level="Review", same_batch=False, min
         ids = {e["student_id"] for e in evs_in}
         mis = [m for m in data.mistakes if m["case_id"] in case_ids and m["student_id"] in ids]
         from integrity import TRAINER
-        fps = [f for f in ctx.db.fingerprints(list(case_ids)) if f["student_id"] in ids or f["student_id"] == TRAINER]
+        fps = [f for f in ctx.db.fingerprints(list(case_ids), cohort=ctx.cohort)
+               if f["student_id"] in ids or f["student_id"] == TRAINER]
         ss.integ_res = analyse(evs_in, fps, mis, data.students,
                                evidence=list(evidence) if evidence is not None else None, min_level=min_level,
                                same_batch=same_batch, min_mistakes=min_mistakes) if evs_in else None

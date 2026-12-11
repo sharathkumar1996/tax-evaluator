@@ -27,13 +27,13 @@ def _overview():
     """One row per cohort with the numbers that matter (read once for all cohorts)."""
     studs = data.all_students
     evs = data.all_evaluations
-    co_of = {x["student_id"]: (x.get("cohort_id") or "C1") for x in studs}
     rows = []
     for c in data.cohorts:
         cid = c["cohort_id"]
-        mine = [x for x in studs if co_of[x["student_id"]] == cid]
-        ev = [e for e in evs if co_of.get(e["student_id"], e.get("cohort_id") or "C1") == cid]
-        on_roster = [e for e in ev if e["student_id"] in co_of]
+        mine = [x for x in studs if x["cohort_id"] == cid]
+        ids = {x["student_id"] for x in mine}
+        ev = [e for e in evs if e["cohort_id"] == cid]
+        on_roster = [e for e in ev if e["student_id"] in ids]
         plan = ctx.db.cohort_cases(cid)
         rows.append({"cohort_id": cid, "Cohort": c["name"], "Status": c.get("status") or "",
                      "Starts": c.get("starts_on") or "", "Ends": c.get("ends_on") or "",

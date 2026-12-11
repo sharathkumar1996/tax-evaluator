@@ -141,7 +141,7 @@ def _erase():
         if cx:
             mine = sorted({e["student_id"] for e in data.evaluations if e["case_id"] == cx})
             _danger(f"Erase {co}'s results of {cx}", "case_res",
-                    lambda c=cx, i=mine: ctx.db.erase_case_results(c, ids=i),
+                    lambda c=cx: ctx.db.erase_case_results(c, cohort=ctx.cohort),
                     f"Results for {cx} ({co}) erased.", f"{len(mine)} evaluated returns of {co}; the answer key "
                                                          "and other cohorts' results are kept.")
             _danger(f"Delete {cx} completely", "case_all", lambda c=cx: ctx.db.erase_case(c), f"{cx} deleted.",
@@ -149,10 +149,10 @@ def _erase():
         st.markdown("##### A learner")
         sx = st.text_input("Student ID", key="er_sid").strip().upper()
         if sx:
-            oc = data.cohort_of(sx)
-            _danger(f"Erase {sx}", "student", lambda s=sx: ctx.db.erase_student(s), f"{sx} erased.",
-                    "Roster entry and all results." + (f" ({sx} is in {data.cohort_info[oc]['name']}.)"
-                                                       if oc and oc != ctx.cohort else ""))
+            oc = data.other_cohorts(sx)
+            _danger(f"Erase {sx}", "student", lambda s=sx: ctx.db.erase_student(s, cohort=ctx.cohort),
+                    f"{sx} erased from {co}.", f"Roster entry and all results in {co}."
+                    + (f" Their enrolment in {', '.join(oc)} is kept." if oc else ""))
     with c2:
         st.markdown(f"##### A batch of {co}")
         bl = data.batch_names

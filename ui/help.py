@@ -13,7 +13,9 @@ attendance, MCQ marks and scoring rules. Batch names can repeat across cohorts (
   returns), edit dates/status, *Archive* a finished one, or delete one (admin).
 - Answer keys are shared: a new cohort reuses them (*Setup → Mock returns → Reuse answer keys*). Replacing a key used
   by several cohorts changes it for all of them – give a different paper its own Case ID.
-- A learner belongs to one cohort. *Learners → Move learners* moves someone (with results) to another intake.
+- A learner who joins a new cohort (same Student ID) starts fresh there: just add them to the new cohort's roster.
+  Their earlier cohort keeps its results. *Learners → Move learners* is only for someone who switches intake
+  part-way and should take their results along.
 
 ### Changing saved data
 **Learners** is the register (Student ID, name, email ID, batch); every list under **Setup** is an editable table

@@ -69,16 +69,19 @@ with no limit on the number of cohorts.
 - **Shared answer-key library.** Keys are stored once; a cohort *uses* them (Setup → Mock returns → *Reuse answer
   keys*). A new cohort can copy the previous one's plan. Replacing a key that several cohorts use changes it for all
   of them, so a different paper needs its own Case ID.
-- **One cohort per learner.** A learner (Student ID) belongs to one cohort. Uploading a roster that names learners
-  of another cohort warns and, if confirmed, moves them with their results. Results of IDs on no roster are kept
-  under the cohort that was being worked in.
+- **Enrolment per cohort.** Every learner record (roster entry, result, mistake, MCQ mark, attendance, status
+  history) carries its cohort. The same Student ID can join a later cohort and starts there with nothing; their
+  earlier cohort keeps its own results. *Move learners* (Learners page) is only for someone who switches intake
+  part-way and should take their results along. Results of IDs on no roster are kept under the working cohort.
 - **Attendance reports** are matched against the working cohort; people who are learners of another cohort are
   left out (with a note), not treated as "not on roster".
 - **Upgrade.** Database version 8 adds the tables `cohorts`, `batches`, `cohort_cases`, `cohort_settings` and
   `change_log`, and a `cohort_id` column to students, evaluations, MCQ marks, attendance and run history.
   Everything saved before becomes **Cohort 1** (batch trainers move from settings into `batches`; the institute name
-  stays app-wide). Rows written later by an older copy of the app (no cohort) also count as Cohort 1, so the older
-  branches can keep using the same database.
+  stays app-wide). Version 9 makes the cohort part of the key of `students`, `evaluations`, `mistakes`,
+  `fingerprints`, `mcq_scores`, `attendance` and `attendance_outside` (and adds it to `submission_log`); the
+  trainer's fingerprints are shared (`cohort_id = '*'`). **After version 9, app versions from before it can no
+  longer write to the database** – to go back, restore a Neon backup branch made before the upgrade.
 
 ## Changing saved data (create, read, update, delete)
 

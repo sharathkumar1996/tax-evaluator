@@ -113,7 +113,7 @@ def _report(sid, mine):
     if r2.button("Prepare report", key=f"lr_prep_{sid}", use_container_width=True):
         kb = ctx.db.case_key_bytes(case_q)
         key_q = parse_key(kb)
-        rws = rebuild_rows(key_q, ctx.db.mistakes(sid=sid, case_id=case_q))
+        rws = rebuild_rows(key_q, ctx.db.mistakes(sid=sid, case_id=case_q, cohort=ctx.cohort))
         cats, total, out_of = summarise(rws)
         ss.lr_found = (sid, case_q, build_report(e.get("name") or "", sid, key_q, rws, cats, total, out_of,
                                                  e["file_name"], ctx.institute,
@@ -178,7 +178,7 @@ def _move_attendance_to_roster(sid, extra_keys=()):
     links = {k: v for k, v in data.outside_links.items() if k not in keys}
     save_settings({"attendance_aliases": json.dumps(aliases), "outside_links": json.dumps(links)})
     forget("attendance", "outside_attendance", "outsiders", "outside_course")
-    return ctx.db.adopt_outside_attendance(sid, keys, staff_name())
+    return ctx.db.adopt_outside_attendance(sid, keys, staff_name(), cohort=ctx.cohort)
 
 
 def _link_attendees(df):

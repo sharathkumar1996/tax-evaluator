@@ -39,11 +39,11 @@ def _status_editor(cs, evs_c):
         st.caption("Enter your name in the sidebar to save changes.")
     b1, b2, _ = st.columns([1, 1.4, 1])
     if changes and b1.button(f"Save {len(changes)} change(s)", type="primary", disabled=not who or not why.strip()):
-        n = ctx.db.set_on_time(changes, who, why.strip())
+        n = ctx.db.set_on_time(changes, who, why.strip(), cohort=ctx.cohort)
         st.toast(f"{n} status(es) changed")
         st.rerun()
     if unset and b2.button(f"Mark all {len(unset)} 'Not set' as On time", disabled=not who or not why.strip()):
-        n = ctx.db.set_on_time([(sid, cs, True) for sid in unset], who, why.strip())
+        n = ctx.db.set_on_time([(sid, cs, True) for sid in unset], who, why.strip(), cohort=ctx.cohort)
         st.toast(f"{n} status(es) set to On time")
         st.rerun()
 

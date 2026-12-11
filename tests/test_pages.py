@@ -48,6 +48,7 @@ def url(tmp_path_factory):
                       cohort="C1")
     c2 = d.save_cohort({"name": "Cohort 2", "status": "Running"}, copy_from="C1")
     d.upsert_students([(f"17500{i}", f"New {i}", "Batch-1", "") for i in range(3)], cohort=c2)
+    d.upsert_students([("164000", "Learner 0", "Batch-1", "l0@d.com")], cohort=c2)      # joins again, fresh
     d.close()
     return f"sqlite:///{path}"
 
@@ -77,7 +78,17 @@ def test_every_page_opens(url, page, state, cohort):
 
 def test_each_cohort_sees_only_its_learners(url):
     learners = lambda c: dict((m.label, m.value) for m in _run(url, "progress", c).metric)["Learners"]
-    assert (learners("C1"), learners("C2")) == ("6", "3")
+    assert (learners("C1"), learners("C2")) == ("6", "4")
     grid = _run(url, "learners", "C2").data_editor[0].value
     assert list(grid.columns) == ["Student ID", "Name", "Email", "Batch"]          # the register, no performance
-    assert sorted(grid["Student ID"]) == ["175000", "175001", "175002"]
+    assert sorted(grid["Student ID"]) == ["164000", "175000", "175001", "175002"]
+
+
+def test_a_learner_who_joins_again_starts_fresh(url):
+    """164000 is in both cohorts: Cohort 2 shows no results for them, Cohort 1 still has theirs."""
+    d = DB(url)
+    assert [e["case_id"] for e in d.evaluations("164000", cohort="C1")] == ["M01"]
+    assert d.evaluations("164000", cohort="C2") == [] and d.mcq_scores("C2") == [] and d.attendance("C2") == []
+    d.close()
+    sub = dict((m.label, m.value) for m in _run(url, "submissions", "C2").metric)
+    assert sub.get("Evaluated", "0") == "0"

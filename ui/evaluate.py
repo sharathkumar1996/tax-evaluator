@@ -180,17 +180,18 @@ def one_student(k):
     guess = _guess_id(pdfs) if pdfs else ""
     c1, c2, c3 = st.columns([1, 2, 1.3])
     sid = c1.text_input("Student ID", value=guess, key=f"sid{n}").strip().upper()
-    known = ctx.db.student(sid) if (ctx.db and sid) else None
+    known = ctx.db.student(sid, ctx.cohort) if (ctx.db and sid) else None
     sname = c2.text_input("Name", value=(known or {}).get("name") or "", key=f"sn{n}_{sid}")
     sub_one = c3.segmented_control("Submitted", SUBMITTED, default="On time", key=f"subm{n}") or "On time"
     if sid and not re.fullmatch(r"[A-Z0-9-]{1,40}", sid):
         st.error("Student ID may only contain letters, digits and '-' (up to 40 characters).")
         sid = ""
-    other = data.cohort_of(sid) if (ctx.db and known) else None
-    if other and other != ctx.cohort:
-        st.warning(f"{sid} is in **{(data.cohort_info.get(other) or {}).get('name', other)}**, not in this cohort. "
-                   "The result is saved with the learner and shows under their cohort.", icon=":material/swap_horiz:")
-    if ctx.save and sid and not known:
+    other = data.other_cohorts(sid) if (ctx.db and sid and not known) else []
+    if other:
+        st.warning(f"{sid} is enrolled in **{', '.join(other)}**, not in {data.cohort['name']}. Evaluating here saves "
+                   f"the result in {data.cohort['name']} as *not on roster* – switch cohort in the sidebar if it "
+                   "belongs there.", icon=":material/swap_horiz:")
+    elif ctx.save and sid and not known:
         st.caption(f":material/info: {sid} is not on the roster. The return is saved and tracked under "
                    "Progress → Not on roster; it counts in batch results once the learner is added.")
     if st.button("Evaluate", type="primary", disabled=not pdfs or not sid, icon=":material/play_arrow:"):
@@ -263,7 +264,7 @@ def a_batch(k):
         roster = data.roster if ctx.db else {}
         groups, skipped = group_uploads([(f.name, f.getvalue()) for f in files], case_id=k.case_id,
                                         roster_ids={i: (r_.get("name") or "") for i, r_ in roster.items()} or None)
-        done = ctx.db.evaluated(k.case_id) if (ctx.db and skip_done) else set()
+        done = ctx.db.evaluated(k.case_id, ctx.cohort) if (ctx.db and skip_done) else set()
         out, zbuf = [], io.BytesIO()
         for name, why in skipped:
             out.append({"File": name, "Student ID": "", "Name": "", "Batch": "", "Score": None, "Out of": None,
@@ -280,8 +281,8 @@ def a_batch(k):
                        "Errors": None, "Submission": "", "Status": "", "Notes": ""}
                 naming = ("; ".join(g.warnings) + ". ") if g.warnings else ""
                 if roster and sid not in roster:
-                    oc = data.cohort_of(sid)
-                    naming += (f"Student ID {sid} is in another cohort ({(data.cohort_info.get(oc) or {}).get('name', oc)}). "
+                    oc = data.other_cohorts(sid)
+                    naming += (f"Student ID {sid} is enrolled in {', '.join(oc)}, not in this cohort. "
                                if oc else f"Student ID {sid} is not on the roster. ")
                 if g.case_id != k.case_id.upper():
                     row["Status"] = f"Skipped - file is for case {g.case_id}"
