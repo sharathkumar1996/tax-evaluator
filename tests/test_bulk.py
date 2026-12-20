@@ -176,3 +176,30 @@ def test_folder_with_identifiable_student_is_accepted_whatever_the_mock_code_spe
 def test_a_different_mock_is_still_kept_apart():
     groups, _ = _grp(["164746_MO2/f.pdf", "164746_Mock 2/f.pdf"])
     assert {g.case_id for g in groups} == {"M02"}
+
+
+# ---- a cohort prefix on the case (DEC-M01) while students name folders with the mock code only (M01)
+def test_cohort_prefixed_case_reads_plain_mock_code():
+    from bulk import read_code, same_case, short_case, split_case
+    assert split_case("DEC-M01") == ("DEC", "M01") and split_case("M-01") == ("", "M-01")
+    assert short_case("DEC-M01") == "M01" and short_case("M01") == "M01"
+    for tok in ("M01", "m1", "MO1", "M-01", "DEC-M01", "DEC_M01", "DECM01", "Mock 1"):
+        assert read_code(tok, "DEC-M01") == "DEC-M01", tok
+    assert read_code("M02", "DEC-M01") == "DEC-M02"
+    assert read_code("DEC", "DEC-M01") is None and read_code("Batch1", "DEC-M01") is None
+    assert same_case("DEC-M1", "DEC-M01") and not same_case("M01", "DEC-M01")
+
+
+def test_cohort_prefixed_bulk_upload_is_not_skipped():
+    names = ["M01/On time/164070_M01/164070_M01/Form 1040.pdf",       # correct for the student
+             "M01/On time/Ravi_163912_MO1/163912_MO1/f1040.pdf",      # letter O
+             "M01/On time/x_166700_M01/166700_M01.pdf",               # PDF named right, folder not
+             "M01/On time/164071_M02/1040.pdf"]                       # another mock
+    z = _zip({n: b"%PDF-1.4" for n in names})
+    groups, skipped = group_uploads([("M01.zip", z)], case_id="DEC-M01")
+    got = {g.student_id: g for g in groups}
+    assert {g.case_id for g in groups if g.student_id != "164071"} == {"DEC-M01"}
+    assert got["164071"].case_id == "DEC-M02"
+    assert got["164070"].warnings == []                                # M01 is the right name: no CHECK NAME
+    assert got["163912"].warnings                                      # MO1 still flagged
+    assert not any("166700" in why for _, why in skipped)              # its folder is not "empty"

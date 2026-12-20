@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 
-from bulk import group_uploads
+from bulk import group_uploads, same_case, short_case
 from grader_core import fmt, grade, summarise
 from integrity import fingerprints
 from irs_reader import ReaderError
@@ -244,7 +244,7 @@ def one_student(k):
 def a_batch(k):
     n = ss.uploader_n
     st.caption(f"Upload the batch folder, a zip of it, or many PDFs. Each student's folder or file should be named "
-               f"`StudentID_{k.case_id}`; near-misses are still matched and marked **CHECK NAME**.")
+               f"`StudentID_{short_case(k.case_id)}`; near-misses are still matched and marked **CHECK NAME**.")
     pick = st.segmented_control("Upload", ["Files or zips", "A folder"], default="A folder", key="bulk_pick",
                                 label_visibility="collapsed") or "A folder"
     files = st.file_uploader("Returns (PDFs or zips)" if pick != "A folder" else "The batch folder",
@@ -284,7 +284,7 @@ def a_batch(k):
                     oc = data.other_cohorts(sid)
                     naming += (f"Student ID {sid} is enrolled in {', '.join(oc)}, not in this cohort. "
                                if oc else f"Student ID {sid} is not on the roster. ")
-                if g.case_id != k.case_id.upper():
+                if not same_case(g.case_id, k.case_id):
                     row["Status"] = f"Skipped - file is for case {g.case_id}"
                 elif sid in done:
                     row["Status"] = "Skipped - already evaluated"

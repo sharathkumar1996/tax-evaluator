@@ -62,12 +62,38 @@ class BulkError(Exception):
     pass
 
 
+PREFIX = re.compile(r"^([A-Z][A-Z0-9]*)-(?=[A-Z]+-?\d+$)")   # cohort prefix of a case: "DEC-" in "DEC-M01"
+
+
+def split_case(case):
+    """'DEC-M01' -> ('DEC', 'M01'); 'M01' -> ('', 'M01'). The prefix names the cohort; students write only
+    the mock code (M01) on their folders, so names are read against the mock code alone."""
+    c = re.sub(r"\s", "", str(case or "")).upper()
+    m = PREFIX.match(c)
+    return (m.group(1), c[m.end():]) if m else ("", c)
+
+
+def short_case(case):
+    """The mock code students write on their folders: 'DEC-M01' -> 'M01'."""
+    return split_case(case)[1]
+
+
 def read_code(tok, current=None):
     """A mock code as the course writes it, or None. With the current case known ('M01'), typing slips
     don't matter: 'm01', 'M1', 'M-01', 'MO1' / 'mO1' (letter O), 'M0l' / 'MI1' (l or I for 1), 'Mock1',
     'Mock 01' all read as M01 - and 'MO2' as M02. A code with other letters ('B1', 'Batch-1') is not a
-    mock code. Without a current case, only a plain code like 'C03' is read."""
+    mock code. Without a current case, only a plain code like 'C03' is read.
+    When the current case carries a cohort prefix ('DEC-M01'), 'M01' (or 'DEC-M01', 'DEC_M01') reads as
+    DEC-M01, and 'M02' as DEC-M02."""
     t = re.sub(r"[\s_#]", "", str(tok or "").upper())
+    prefix, core = split_case(current)
+    if prefix:
+        for p in (prefix + "-", prefix):
+            if t.startswith(p) and len(t) > len(p):
+                t = t[len(p):]
+                break
+        c = read_code(t, core)
+        return f"{prefix}-{c}" if c else None
     cur = re.fullmatch(r"([A-Z]*)-?(\d+)", (current or "").upper())
     if not cur:
         return t if CASE_LIKE.match(t) else None
@@ -81,10 +107,11 @@ def read_code(tok, current=None):
 
 
 def same_case(a, b):
-    """'M1' == 'M01' == 'm-01'; 'C03' == 'C3'."""
+    """'M1' == 'M01' == 'm-01'; 'C03' == 'C3'; 'DEC-M1' == 'DEC-M01' (but not 'M01')."""
     def norm(x):
-        m = re.fullmatch(r"([A-Z]*)-?0*(\d+)", str(x or "").upper().strip())
-        return (m.group(1), int(m.group(2))) if m else str(x or "").upper().strip()
+        prefix, core = split_case(x)
+        m = re.fullmatch(r"([A-Z]*)-?0*(\d+)", core)
+        return (prefix, m.group(1), int(m.group(2))) if m else (prefix, core)
     return norm(a) == norm(b)
 
 
@@ -169,7 +196,8 @@ class _Namer:
     """Finds (student ID, case ID, warning) in a folder or file name."""
 
     def __init__(self, case_id=None, roster_ids=None):
-        self.case = (case_id or "").upper() or None
+        self.case = re.sub(r"\s", "", case_id or "").upper() or None
+        self.short = short_case(self.case) if self.case else None     # what students write: M01, not DEC-M01
         names = roster_ids if isinstance(roster_ids, dict) else {}
         self.roster = {str(x).strip().upper() for x in (roster_ids or []) if str(x).strip()}
         self.names = {}                                   # student ID -> set of name words
@@ -202,7 +230,7 @@ class _Namer:
         if case and not same_case(case, self.case):
             return sid, case, None                                                     # another mock
         return sid, self.case, (f"name '{text}' has no student ID - matched to {sid} by {how}; ask the student "
-                                f"to name it {sid}_{self.case}")
+                                f"to name it {sid}_{self.short}")
 
     def _fix_case(self, case):
         if self.case and case != self.case and same_case(case, self.case):
@@ -220,7 +248,7 @@ class _Namer:
                 return case, self.case, f"name '{text}' has the mock code first"           # M01_164234
             if code is None:
                 return None                                                             # e.g. 164234_Batch1
-            if code != case:
+            if case not in (code, short_case(code)):                                  # M01 is right for DEC-M01
                 slip = f"name '{text}' has mock code {case}, read as {code}"
             else:
                 slip = None
@@ -238,7 +266,8 @@ class _Namer:
         else:
             id_warn = slip = None
         fixed = self._fix_case(case)
-        warn = f"name '{text}' has mock code {case}, read as {fixed}" if fixed != case else None
+        warn = (f"name '{text}' has mock code {case}, read as {fixed}"
+                if fixed != case and not (self.case and fixed == self.case and case == self.short) else None)
         return sid, fixed, id_warn or warn or slip
 
     def _ids(self, text):
@@ -266,7 +295,7 @@ class _Namer:
             cases.append(read_code("MOCK" + mm.group(1), self.case))
         mine = [c for c in cases if same_case(c, self.case)]
         if mine:
-            return ids[0], self.case, f"name '{text}' does not follow StudentID_{self.case} - matched to this student"
+            return ids[0], self.case, f"name '{text}' does not follow StudentID_{self.short} - matched to this student"
         if cases:
             return ids[0], cases[0], None                                               # another mock
         return ids[0], self.case, f"name '{text}' has no mock code - taken as {self.case}"
@@ -322,7 +351,7 @@ def group_uploads(uploads, case_id=None, roster_ids=None):
                 parts = path.split("/")
                 amb = namer.ambiguous.get(parts[-2] if len(parts) > 1 else "") or namer.ambiguous.get(parts[-1])
                 why = (f"Skipped - the name matches more than one student ({', '.join(amb)}); rename it "
-                       f"StudentID_{namer.case}" if amb else
+                       f"StudentID_{namer.short}" if amb else
                        "Skipped - no student ID or roster name found; name it StudentID_CaseID.pdf "
                        "(or a folder StudentID_CaseID)")
                 skipped.append((path, why))
@@ -337,6 +366,7 @@ def group_uploads(uploads, case_id=None, roster_ids=None):
                 g.__dict__.setdefault("_owners", set()).add(owner)
 
     owners = {o for g in groups.values() for o in g.__dict__.get("_owners", ())}
+    placed = [n for g in groups.values() for n, _ in g.files]
     for g in groups.values():
         n_owners = len(g.__dict__.get("_owners", ()))
         if n_owners > 1:
@@ -356,6 +386,8 @@ def group_uploads(uploads, case_id=None, roster_ids=None):
         hit = namer.strict(name.strip(), False) or namer.loose(name, False) or namer.by_name(name, False)
         if not hit or any(o == d or o.startswith(d + "/") or d.startswith(o + "/") for o in owners):
             continue
+        if any(p.startswith(d + "/") for p in placed):
+            continue                                                  # its PDFs were matched by file name
         if any(r.startswith(d + "/") for r in reported):
             continue                                                  # inner folder already reported
         reported.add(d)
