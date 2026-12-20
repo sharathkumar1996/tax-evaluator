@@ -7,7 +7,7 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.units import mm
 from reportlab.platypus import CondPageBreak, KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer
 
-from integrity import LEVELS, SIGNALS, WRONG_MAX
+from integrity import LEVELS, SAME_CONTENT_POINTS, SAME_CONTENT_WRONG_POINTS, SIGNALS, WRONG_MAX
 from pdf_common import H1, H2, SM, B, _cards, _esc, _footer, _table
 
 CAUTION = ("Each flagged pair has an evidence page at the end of this report: what is identical, in which files, "
@@ -33,8 +33,8 @@ def _evidence_pages(res, W):
         rows = ev[(ev["Case"] == r["Case"]) & (ev["Student A"] == r["Student A"]) & (ev["Student B"] == r["Student B"])]
         g = group_of.get((r["Case"], r["Student A"]), "")
         head = (f"{r['Level']} ({r['Score']}) - {r['Case']}{' - group ' + g if g else ''}: "
-                f"{r['Name A'] or ''} ({r['Student A']}, {r['Batch A'] or 'no batch'})  and  "
-                f"{r['Name B'] or ''} ({r['Student B']}, {r['Batch B'] or 'no batch'})")
+                f"{r['Name A'] or ''} ({r['Student A']}, {r['Batch A'] or 'no batch'}, marks {r.get('Marks A', '-')})  and  "
+                f"{r['Name B'] or ''} ({r['Student B']}, {r['Batch B'] or 'no batch'}, marks {r.get('Marks B', '-')})")
         main = rows[rows["Signal"] != "Save history"].copy()
         main["Points"] = [f"{p:g}" if isinstance(p, (int, float)) and p == p else "" for p in main["Points"]]
         wrong = main["Signal"] == "Same wrong entry"
@@ -91,14 +91,16 @@ def integrity_pdf(institute, scope, res):
     s += [Paragraph("By batch", H2), _table(res["batches"])]
     if not res["trainer"].empty:
         s += [Paragraph("Returns built on the trainer's correct-return file", H2), _table(res["trainer"])]
-    s += [Paragraph("Groups of linked students (likely or stronger)", H2),
-          _table(res["groups"], [14 * mm, 14 * mm, 16 * mm, 60 * mm, W - 164 * mm, 40 * mm, 20 * mm]
+    s += [Paragraph("Groups of linked students (likely or stronger), with each student's marks on the mock", H2),
+          _table(res["groups"], [13 * mm, 15 * mm, 15 * mm, 34 * mm, 62 * mm, W - 179 * mm, 20 * mm, 20 * mm]
                  if not res["groups"].empty else None)]
     pairs = res["pairs"]
     s += [PageBreak(), Paragraph(f"Flagged pairs ({len(pairs)})", H2)]
     if not pairs.empty:
-        show = pairs[["Level", "Score", "Case", "Student A", "Name A", "Student B", "Name B", "Evidence"]]
-        s.append(_table(show, [26 * mm, 12 * mm, 12 * mm, 18 * mm, 28 * mm, 18 * mm, 28 * mm, W - 142 * mm]))
+        show = pairs[["Level", "Score", "Case", "Student A", "Name A", "Marks A", "Student B", "Name B", "Marks B",
+                      "Evidence"]]
+        s.append(_table(show, [24 * mm, 12 * mm, 18 * mm, 16 * mm, 28 * mm, 14 * mm, 16 * mm, 28 * mm, 14 * mm,
+                               W - 170 * mm]))
     else:
         s.append(Paragraph("No pairs of returns share suspicious evidence.", B))
     flagged = res["students"][res["students"]["Integrity"] != "No concerns"] if not res["students"].empty else res["students"]
@@ -108,7 +110,12 @@ def integrity_pdf(institute, scope, res):
         s += [Paragraph("Student ID checks", H2), _table(res["id_checks"])]
     s += [Paragraph("How the score is made", H2),
           Paragraph(_esc("Each piece of evidence adds points (capped at 100): " +
-                         "; ".join(f"{t} ({p})" for p, t in SIGNALS.values()) +
+                         "; ".join(f"{t} ({p})" for k, (p, t) in SIGNALS.items() if k != "same_content") +
+                         f". An identical or saved-over file counts in full only if it carries a save a student made "
+                         f"during the mock; if it carries only the IRS's own dates (typically filled in a browser, "
+                         f"which can write the same bytes for the same typed values) it counts {SAME_CONTENT_POINTS} "
+                         f"('review' - check by hand), or {SAME_CONTENT_WRONG_POINTS} if the two returns also share "
+                         f"wrong entries, with the answer evidence added on top" +
                          f"; some rare wrong answers shared (up to {WRONG_MAX:g}, only mistakes made by very few "
                          "students); saved within 2 minutes of each other (10). 'Every mistake identical' means the "
                          "two returns have exactly the same set of wrong entries (and the set is rare in the class). "

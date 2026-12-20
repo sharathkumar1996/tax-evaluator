@@ -66,11 +66,16 @@ SIGNALS = {   # kind: (points, plain-language evidence)
     "style_text": (15, "Identical text entries, including capitalisation and spacing"),
     "same_mistakes_marks": (95, "Every mistake identical and the same marks"),
     "same_mistakes": (65, "Every mistake identical"),
+    # An identical (or saved-over) file whose shared content carries no save made by a student during the mock:
+    # a browser can write the same bytes for the same typed values, so on its own it only asks for a review.
+    "same_content": (30, "Same file contents, but no student save recorded in them"),
 }
+SAME_CONTENT_POINTS = 30         # same content, no student save, no shared wrong entries: 'Review'
+SAME_CONTENT_WRONG_POINTS = 50   # ... and the two returns share wrong entries: answer evidence is added on top
 # Evidence a user can switch on/off when making the report (label -> kinds)
 EVIDENCE_TYPES = {
-    "Identical file": ("file",),
-    "File saved over another student's work": ("filled",),
+    "Identical file": ("file", "same_content"),
+    "File saved over another student's work": ("filled", "same_content"),
     "Same save ID (the student's own save)": ("save_id", "xmp_instance", "doc_id", "xmp_document"),
     "Every mistake identical + same marks": ("same_mistakes_marks",),
     "Every mistake identical": ("same_mistakes",),
@@ -88,11 +93,18 @@ TRAINER_KINDS = {"file", "filled"}              # content proof only; the rest m
 TRAINER_TEXT = {"file": "Exactly the trainer's correct-return PDF",
                 "filled": "Built on the trainer's filled-in correct return"}
 WHY = {   # what each signal means, for the evidence pages
-    "file": "The two PDFs are byte-for-byte identical. Forms filled in separately never are: every save writes "
-            "its own time stamp and ID. Check it yourself: in Windows run  certutil -hashfile \"<file>\" SHA256  on "
+    "file": "The two PDFs are byte-for-byte identical, and the file carries a save made by a student during the "
+            "mock. Forms filled in and saved separately never are: every save writes its own time stamp and ID. "
+            "Check it yourself: in Windows run  certutil -hashfile \"<file>\" SHA256  on "
             "both files - the codes start with the same characters shown here.",
     "filled": "One student's file contains, inside its own save history, a save that is byte-identical to the other "
-              "student's filled-in form: the file was opened from the other student's copy and saved again.",
+              "student's filled-in form, and that form carries a save made by a student during the mock: the file "
+              "was opened from the other student's copy and saved again.",
+    "same_content": "The file contents are identical, but they carry no save made by a student during the mock (only "
+                    "the IRS's own dates): the form was probably filled in a browser, which can write exactly the same "
+                    "bytes when two students type exactly the same values. So the match alone does not prove the file "
+                    "was shared. It counts as strong evidence only together with shared wrong entries; with fully "
+                    "correct entries it is listed for review - open both files and check by hand.",
     "save_id": "The internal save ID a PDF program writes each time it saves a file is the same in both files, and "
                "the IRS blank form does not carry it - so both files come from the same saved copy.",
     "xmp_instance": "The save ID (XMP) a PDF program writes each time it saves is the same in both files, and the "
@@ -176,6 +188,14 @@ IRS_FORM_IDS = frozenset({
     '“½·% ß©C¿8ÓRà0÷Ü'
 })   # a file's IDs / time stamps are the student's only if it was saved around the mock
 CLOSE_SAVE_POINTS = 10
+
+
+def _marks(e):
+    """The student's marks on the return, e.g. '80/100' ('-' if not marked)."""
+    sc, of = (e or {}).get("score"), (e or {}).get("out_of")
+    if sc is None:
+        return "-"
+    return f"{float(sc):g}/{float(of):g}" if of else f"{float(sc):g}"
 
 
 def level(score):
@@ -305,7 +325,9 @@ def fingerprints(files, ret=None):
                 continue
             any_filled = True
             if fillable:
-                out.append(("filled", _h(part), f"{name} (save {i + 1} of {len(ends)})"))
+                pdt = _pdf_date(pmeta[2])
+                out.append(("filled", _h(part), f"{name} (save {i + 1} of {len(ends)}"
+                                                 f"{'; saved ' + pdt.strftime('%Y-%m-%dT%H:%M:%S') if pdt else ''})"))
             history.append(f"save {i + 1} on {_when(pmeta[2]) or '(no time stamp)'} with {pmeta[3] or 'unknown software'}")
         if any_filled:                       # an unfilled blank form is the same for everyone
             out.append(("file", _h(data), f"{name} ({len(data):,} bytes)"))
@@ -439,6 +461,28 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
         t = file_time.get((cid, sid, fname))
         return t is not None and in_window(cid, t)
     times = {cid: [(t, sid) for t, sid in lst if in_window(cid, t)] for cid, lst in times.items()}
+
+    def content_saved(cid, sid, kind, detail):
+        """Does this shared content (an identical file, or a save inside one) carry a save the student made
+        during the mock? Without one, the bytes may simply be the same values typed into the same blank form."""
+        detail = detail or ""
+        if kind == "file":
+            return own_save(cid, sid, re.sub(r" \([\d,]+ bytes\)$", "", detail))
+        m = re.search(r"saved (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", detail)
+        if m:
+            return in_window(cid, datetime.fromisoformat(m.group(1)))
+        m = re.match(r"(.*) \(save (\d+) of \d+\)$", detail)      # older fingerprints: use the save history
+        if not m:
+            return False
+        name, no = m.group(1), m.group(2)
+        for h in history.get((cid, sid), []):
+            if not h.startswith(name + ": "):
+                continue
+            t = re.search(rf"save {no} on (\d\d \w{{3}} \d{{4}} \d\d:\d\d:\d\d)", h)
+            if t:
+                return in_window(cid, datetime.strptime(t.group(1), "%d %b %Y %H:%M:%S"))
+        return False
+    pair_proof = defaultdict(set)                            # (case, a, b) -> {'file'/'filled' proven by a save}
     for (cid, kind, val), g in groups.items():
         n = len(by_case[cid])
         if kind in FILE_KINDS and kind not in ("file", "filled") and (val in IRS_FORM_IDS or len(g["s"]) > max(6, n * 0.05)):
@@ -466,6 +510,10 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
                 k = (cid, a, b)
                 pair_pts[k][kind] = pts
                 pair_txt[k][kind] = text
+                proven_v = kind in ("file", "filled") and any(
+                    content_saved(cid, s, kind, details.get((cid, kind, val, s))) for s in (a, b))
+                if proven_v:
+                    pair_proof[k].add(kind)
                 if kind == "file":
                     shown_v = f"Identical file - SHA-256 starts {val[:16]}"
                 elif kind in ("save_id", "xmp_instance", "doc_id", "xmp_document"):
@@ -474,7 +522,9 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
                     shown_v = ""
                 pair_ev[k].append({"kind": kind, "Signal": text, "Points": pts, "Value": shown_v,
                                    "Student A": details.get((cid, kind, val, a), ""),
-                                   "Student B": details.get((cid, kind, val, b), "")})
+                                   "Student B": details.get((cid, kind, val, b), ""),
+                                   "Note": "" if kind not in ("file", "filled") or proven_v else
+                                   "no student save in this file - supporting only"})
     # ---- saved close together
     for cid, lst in times.items():
         lst.sort()
@@ -590,6 +640,30 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
     rows = []
     for (cid, a, b), kinds in pair_pts.items():
         txt = pair_txt[(cid, a, b)]
+        hit = [x for x in ("file", "filled") if x in kinds]
+        n_shared = len(profile.get((cid, a), set()) & profile.get((cid, b), set()))
+        if hit and not (pair_proof[(cid, a, b)] & set(hit)):
+            # Same content but no student save in it: not proof of sharing on its own. Keep the answer evidence
+            # (shared wrong entries can't come from typing the right values) and add a modest amount for the match.
+            pts = SAME_CONTENT_WRONG_POINTS if n_shared else SAME_CONTENT_POINTS
+            what = ("Exactly the same PDF file" if "file" in hit else
+                    "One file contains the other's filled-in work (saved over another student's file)")
+            for x in hit:
+                kinds.pop(x)
+            kinds["same_content"] = pts
+            txt["same_content"] = (f"{what}, but with no student save in it - "
+                                   + (f"they also share {n_shared} wrong entr{'y' if n_shared == 1 else 'ies'}"
+                                      if n_shared else "all shared entries are correct: check by hand"))
+            first = True
+            for e in pair_ev[(cid, a, b)]:
+                if e["kind"] in hit:
+                    e.update(kind="same_content", Signal=txt["same_content"] if first else "",
+                             Points=pts if first else "")
+                    first = False
+        else:
+            for e in pair_ev[(cid, a, b)]:
+                if e["kind"] in ("file", "filled") and e.get("Note"):
+                    e["Points"] = 0
         if "file" in kinds:                                    # identical file: other file signals add nothing
             for k in list(kinds):
                 if k in FILE_KINDS and k != "file":
@@ -600,7 +674,7 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
             kinds.pop("wrong", None)                          # partial overlap is part of the full match
         if "file" in kinds or "filled" in kinds:
             # Same file -> the entries (right and wrong) are identical as a consequence: not extra evidence.
-            n_wrong = len(profile.get((cid, a), set()) & profile.get((cid, b), set()))
+            n_wrong = n_shared
             for k in ANSWER_KINDS:
                 kinds.pop(k, None)
             if n_wrong:
@@ -615,9 +689,10 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
         rows.append({"Level": lv, "Score": round(score), "Case": cid,
                      "Student A": a, "Name A": ea.get("name") or "", "Batch A": ea.get("batch") or "",
                      "Student B": b, "Name B": eb.get("name") or "", "Batch B": eb.get("batch") or "",
+                     "Marks A": _marks(ea), "Marks B": _marks(eb),
                      "Evidence": " | ".join([txt[k] for k in sorted(kinds, key=lambda k: -kinds[k])] + ([note] if note else []))})
     pairs = pd.DataFrame(rows, columns=["Level", "Score", "Case", "Student A", "Name A", "Batch A", "Student B",
-                                        "Name B", "Batch B", "Evidence"])
+                                        "Name B", "Batch B", "Marks A", "Marks B", "Evidence"])
     if not pairs.empty:
         pairs = pairs.sort_values(["Score", "Case", "Student A"], ascending=[False, True, True]).reset_index(drop=True)
 
@@ -682,8 +757,9 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
         sub = pairs[(pairs["Case"] == cid) & pairs["Student A"].isin(sids) & pairs["Student B"].isin(sids)]
         grows.append({"Group": f"G{i}", "Case": cid, "Students": len(sids), "Student IDs": ", ".join(sids),
                       "Names": ", ".join(ev[(s, cid)].get("name") or "-" for s in sids),
+                      "Marks": ", ".join(f"{s}: {_marks(ev[(s, cid)])}" for s in sids),
                       "Batches": ", ".join(batches), "Strongest": int(sub["Score"].max()) if not sub.empty else 0})
-    groups_df = pd.DataFrame(grows, columns=["Group", "Case", "Students", "Student IDs", "Names", "Batches",
+    groups_df = pd.DataFrame(grows, columns=["Group", "Case", "Students", "Student IDs", "Names", "Marks", "Batches",
                                              "Strongest"])
 
     # ---- per student
@@ -712,9 +788,11 @@ def analyse(evals, fps, mistakes, roster=None, evidence=None, min_level="Review"
                       "Flagged pairs": f["pairs"] if f else 0,
                       "Built on trainer's file": "Yes" if f and f.get("trainer") else "",
                       "Cases flagged": ", ".join(sorted(f["cases"])) if f else "",
+                      "Marks": ", ".join(f"{c}: {_marks(ev.get((sid, c)))}" for c in sorted(f["cases"])) if f else "",
                       "Linked with": ", ".join(sorted(f["links"])) if f else ""})
     students = pd.DataFrame(srows, columns=["Student ID", "Name", "Batch", "Returns", "Integrity", "Highest score",
-                                            "Flagged pairs", "Built on trainer's file", "Cases flagged", "Linked with"])
+                                            "Flagged pairs", "Built on trainer's file", "Cases flagged", "Marks",
+                                            "Linked with"])
 
     # ---- per batch
     brows = []

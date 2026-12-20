@@ -49,7 +49,9 @@ def test_students_own_shared_save_id_is_evidence():
 
 def test_identical_filled_file_is_evidence_with_hash_shown():
     fps = [fp("S01", "file", "8bd73be116e7902b" + "0" * 16, "S01/Form_1040.pdf (491,003 bytes)"),
-           fp("S02", "file", "8bd73be116e7902b" + "0" * 16, "S02/Form_1040.pdf (491,003 bytes)")]
+           fp("S02", "file", "8bd73be116e7902b" + "0" * 16, "S02/Form_1040.pdf (491,003 bytes)"),
+           fp("S01", "saved_at", "2026-11-28T17:46:31", "S01/Form_1040.pdf"),     # a student's save in the mock
+           fp("S02", "saved_at", "2026-11-28T17:46:31", "S02/Form_1040.pdf")]
     res = analyse(EV, fps, [])
     assert res["pairs"].iloc[0]["Score"] == 100
     assert "SHA-256 starts 8bd73be116e7902b" in res["evidence"].iloc[0]["Value"]
@@ -136,6 +138,7 @@ def test_same_file_answers_not_counted_again():
     h = "ab" * 16
     fps = [fp("S01", "file", h, "S01/f1040.pdf (1 bytes)"), fp("S02", "file", h, "S02/f1040.pdf (1 bytes)"),
            fp("S01", "all_entries", "e", "110 boxes"), fp("S02", "all_entries", "e", "110 boxes")]
+    fps += saves(["S01", "S02"], when="2026-11-28T17:46:31")
     mis = [{"student_id": s, "case_id": "M03", "form": "SCH 1", "line": "3", "student_value": 17000, "result": "Wrong",
             "needs_review": False} for s in ("S01", "S02")]
     res = analyse(EV, fps, mis)
@@ -153,3 +156,56 @@ def test_identical_set_of_common_cascade_mistakes_is_chance():
     mis = _mis("S01", cascade) + _mis("S02", cascade)
     mis += [m for i in range(3, 12) for m in _mis(f"S{i:02d}", cascade + [("1040", "38", i)])]
     assert analyse(ev, [], mis)["pairs"].empty
+
+
+# ---- identical content without a student's save (filled in a browser: same values -> same bytes)
+IRS_DAY = "2025-11-03T17:36:50"          # the IRS's own date: the student's program recorded no save
+
+
+def _same_schedule_b(extra=()):
+    h = "cd" * 16
+    fps = [fp("S01", "file", h, "S01/Schedule B.pdf (148,288 bytes)"), fp("S02", "file", h, "S02/Schedule B.pdf (148,288 bytes)"),
+           fp("S01", "saved_at", IRS_DAY, "S01/Schedule B.pdf"), fp("S02", "saved_at", IRS_DAY, "S02/Schedule B.pdf")]
+    return fps + saves([f"S{i:02d}" for i in range(3, 30)]) + list(extra)
+
+
+def test_identical_correct_file_without_student_save_is_only_review():
+    res = analyse(EV, _same_schedule_b(), [])
+    p = res["pairs"].iloc[0]
+    assert p["Level"] == "Review" and p["Score"] == 30 and "check by hand" in p["Evidence"]
+    assert "no save made by a student" in " ".join(res["evidence"]["What it means"])
+
+
+def test_identical_file_without_student_save_but_shared_mistakes_still_flags():
+    mis = [{"student_id": s, "case_id": "M03", "form": "SCH B", "line": l, "student_value": v, "result": "Wrong",
+            "needs_review": False} for s in ("S01", "S02") for l, v in (("1", 999), ("4", 1234), ("5", 77))]
+    p = analyse(EV, _same_schedule_b(), mis)["pairs"].iloc[0]
+    # 50 for the same content + 'every mistake identical and the same marks' (95) - the answers now count
+    assert p["Level"] == "Very likely copied" and "share 3 wrong entries" in p["Evidence"]
+
+
+def test_saved_over_file_needs_a_student_save_in_the_matched_version():
+    h = "ef" * 16
+    base = saves([f"S{i:02d}" for i in range(3, 30)])
+    old_fmt = [fp("S01", "filled", h, "S01/f1040sb.pdf (save 1 of 1)"),
+               fp("S02", "filled", h, "S02/Schedule B.pdf (save 1 of 2)"),
+               fp("S01", "history", "x", "S01/f1040sb.pdf: save 1 on 03 Nov 2025 17:36:50 +00:00 with Designer 6.5"),
+               fp("S02", "history", "y", "S02/Schedule B.pdf: save 1 on 03 Nov 2025 17:36:50 +00:00 with Designer 6.5; "
+                                         "save 2 on 28 Nov 2026 17:13:54 +00:00 with Designer 6.5")]
+    p = analyse(EV, base + old_fmt, [])["pairs"].iloc[0]
+    assert p["Level"] == "Review" and "saved over" in p["Evidence"]
+    new_fmt = [fp("S01", "filled", h, "S01/f1040sb.pdf (save 2 of 2; saved 2026-11-28T17:40:00)"),
+               fp("S02", "filled", h, "S02/Schedule B.pdf (save 2 of 3; saved 2026-11-28T17:40:00)")]
+    p = analyse(EV, base + new_fmt, [])["pairs"].iloc[0]
+    assert p["Level"] == "Very likely copied" and p["Score"] == 100
+
+
+def test_marks_shown_in_pairs_groups_and_students():
+    ev = [dict(e, score=80.0 if e["student_id"] in ("S01", "S02") else 70.0, out_of=100.0) for e in EV]
+    fps = [fp("S01", "file", "ab" * 16, "S01/f1040.pdf (1 bytes)"), fp("S02", "file", "ab" * 16, "S02/f1040.pdf (1 bytes)")]
+    res = analyse(ev, fps + saves(["S01", "S02"]), [])
+    p = res["pairs"].iloc[0]
+    assert (p["Marks A"], p["Marks B"]) == ("80/100", "80/100")
+    assert res["groups"].iloc[0]["Marks"] == "S01: 80/100, S02: 80/100"
+    st = res["students"].set_index("Student ID")
+    assert st.loc["S01", "Marks"] == "M03: 80/100" and st.loc["S05", "Marks"] == ""

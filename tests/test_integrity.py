@@ -13,6 +13,17 @@ BLANK = BLANK_1040.read_bytes()
 CHECKS = {"c1_8": 1, "c1_28": 0, "c1_10": 1}
 
 
+def saved(pdf: bytes, when="D:20261128174000+05'30'") -> bytes:
+    """Stamp a 'last saved' time, as Adobe Reader does when the student saves during the mock."""
+    import io
+    from pypdf import PdfReader, PdfWriter
+    w = PdfWriter(clone_from=PdfReader(io.BytesIO(pdf)))
+    w.add_metadata({"/CreationDate": "D:20251103173650-06'00'", "/ModDate": when})
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
 def own(**changes):
     """An independent student's return: the correct answers plus their own changes."""
     return fill(BLANK, dict(SAMPLE_TEXT, **changes), CHECKS)
@@ -27,7 +38,7 @@ def result(tmp_path_factory):
     db.save_fingerprints(TRAINER, "C03", fingerprints([("trainer.pdf", trainer)], read_return([("trainer.pdf", trainer)])))
     db.upsert_students([(f"S{i}", f"Student {i}", "B1" if i <= 6 else "B2") for i in range(1, 15)])
 
-    s1 = own(f2_06="68,900", f2_08="7,700", f1_59="1,250")                    # S1's own rare mistakes
+    s1 = saved(own(f2_06="68,900", f2_08="7,700", f1_59="1,250"))             # S1's own rare mistakes, saved in the mock
     files = {
         "S1": [("S1_C03.pdf", s1)],
         "S2": [("S2_C03.pdf", s1)],                                           # same file, different ID
