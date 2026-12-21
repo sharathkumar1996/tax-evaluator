@@ -362,10 +362,98 @@ def _identity_line(ln):
     return re.fullmatch(r"(name|ssn)( \(page \d+\))?", ln) is not None
 
 
+_PART_LINE = re.compile(r"^(i|ii)\s+(box|\d)", re.I)
+
+
+def _8949_part(line):
+    """'I 1 row 2 (d)' -> 'I'; 'II box' -> 'II'; anything else -> None."""
+    m = _PART_LINE.match(str(line or "").strip())
+    return m.group(1).upper() if m else None
+
+
+def match_8949_copies(ret, key):
+    """Form 8949: students save the boxes as separate files or combined (A+D on one form, or A, D, H, K, F each on
+    its own), in any file-name order. Marking key copy #n against student copy #n therefore compares the wrong
+    forms. Each part (I / II) of each key copy is matched instead to the student copy that has the same box ticked
+    in that part; failing that (a wrong box), to the copy whose first row has the key's proceeds; failing that, to
+    the copy with the same number. Returns {(key copy, part): student copy} - copies are numbers (1 = '8949')."""
+    if not hasattr(ret, "copies"):
+        return {}
+    want = {}                                   # (key copy, part) -> {"box": .., "d": ..}
+    for s in key.steps:
+        f, inst = norm_form(s["Form"])
+        part = _8949_part(s["Line"])
+        if f != "8949" or not part:
+            continue
+        w = want.setdefault((inst, part), {"box": None, "d": None})
+        ln = norm_line(s["Line"])
+        if ln == f"{part.lower()} box":
+            w["box"] = s["Correct Value"]
+        elif ln == f"{part.lower()} 1 row 1 (d)":
+            w["d"] = s["Correct Value"]
+    if not want:
+        return {}
+    have = sorted(i for (f, i) in ret.copies if f == "8949")
+    name = lambda i: "8949" if i == 1 else f"8949 #{i}"
+    got = {}                                    # (student copy, part) -> {"box": .., "d": ..}
+    for i in have:
+        for part in ("I", "II"):
+            box, _ = ret.value(name(i), f"{part} box")
+            d, _ = ret.value(name(i), f"{part} 1 row 1 (d)")
+            got[(i, part)] = {"box": str(box or "").strip().upper(), "d": d}
+    out = {}
+    for part in ("I", "II"):
+        keys = sorted(k for k in want if k[1] == part)
+        free = [i for i in have]
+        # 1) same box ticked
+        for k in keys:
+            box = str(want[k]["box"] or "").strip().upper()
+            hit = next((i for i in free if box and got[(i, part)]["box"] == box), None)
+            if hit is not None:
+                out[k] = hit
+                free.remove(hit)
+        # 2) wrong box, but the first row's proceeds match the key
+        for k in keys:
+            if k in out or want[k]["d"] in (None, ""):
+                continue
+            hit = next((i for i in free if got[(i, part)]["d"] not in (None, "", 0, 0.0)
+                        and _match(got[(i, part)]["d"], want[k]["d"], 1)), None)
+            if hit is not None:
+                out[k] = hit
+                free.remove(hit)
+        # 3) same copy number - only when that part of the student's copy holds something (a box or proceeds);
+        #    an empty part means the sale is missing, which is reported as not found
+        for k in keys:
+            filled = k[0] in free and (got[(k[0], part)]["box"] or got[(k[0], part)]["d"] not in (None, "", 0, 0.0))
+            if k not in out and filled:
+                out[k] = k[0]
+                free.remove(k[0])
+    return out
+
+
 def grade(ret, key: AnswerKey):
     rows = []
+    copy_of = match_8949_copies(ret, key)
+    redirected = set()                          # (form, student copy, line) marked through copy_of
+    used_8949 = set(copy_of.values())
     for s in key.steps:
-        val, note = ret.value(s["Form"], s["Line"])
+        form = s["Form"]
+        f, inst = norm_form(form)
+        part = _8949_part(s["Line"]) if f == "8949" else None
+        if part and (inst, part) in copy_of:
+            sc = copy_of[(inst, part)]
+            form = "8949" if sc == 1 else f"8949 #{sc}"
+            redirected.add(("8949", sc, norm_line(s["Line"])))
+        if part and copy_of and (inst, part) not in copy_of:
+            # no student copy has this box (or these proceeds): the sale is missing - never mark another box's form
+            box = next((k["Correct Value"] for k in key.steps if norm_form(k["Form"]) == (f, inst)
+                        and norm_line(k["Line"]) == f"{part.lower()} box"), "")
+            val, note = None, f"Form 8949 with Part {part} box {box} not found in the return"
+        else:
+            val, note = ret.value(form, s["Line"])
+        if part and (inst, part) in copy_of and copy_of[(inst, part)] != inst and val is not None:
+            files = sorted({p[0] for p in ret.copies[("8949", copy_of[(inst, part)])].pages})
+            note = (note + " " if note else "") + f"Marked on the student's Form 8949 with this box ({', '.join(files)})."
         ok = _match(val, s["Correct Value"], s["Tolerance ($)"])
         rows.append({
             "Step": s["Step"], "Category": s["Category"], "Form": s["Form"], "Line": s["Line"],
@@ -379,6 +467,7 @@ def grade(ret, key: AnswerKey):
         keyed = {s["_key"] for s in key.steps}
         if hasattr(ret, "canonical"):        # the same lines under the names the reader uses today
             keyed |= {ret.canonical(s["Form"], s["Line"]) for s in key.steps}
+        keyed |= redirected
         n = len(rows)
         key_forms = {norm_form(s["Form"])[0] for s in key.steps}
         extras = {}                          # extra copies / forms not in this case: listed, never deducted
@@ -392,7 +481,7 @@ def grade(ret, key: AnswerKey):
             v = fld["value"]
             if v in ("", 0, 0.0, None, "Unchecked"):
                 continue
-            if inst > 1 or f not in key_forms:
+            if (inst > 1 and not (f == "8949" and inst in used_8949)) or f not in key_forms:
                 e = extras.setdefault((f, inst), {"form": fld["form"], "n": 0, "copy": f in key_forms})
                 e["n"] += 1
                 continue

@@ -188,3 +188,44 @@ def test_old_8949_key_does_not_flag_covered_entries_as_unexpected():
     assert key.unexpected_marks and any(s["Line"] == "1 (d)" for s in key.steps)
     rows = grade(IRSReturn([("s.pdf", d)]), key)
     assert [r["Line"] for r in rows if r["Result"] != "Correct"] == []
+
+
+def test_8949_copies_are_matched_by_box_not_file_order():
+    """Students save Form 8949 as one form per box (A, H, D, K, F) or combined (A+D, H+F, K), in any
+    file-name order. Each key part is marked against the student's copy with the same box."""
+    from grader_core import AnswerKey, grade
+    lines, choices = LAYOUT["8949"]
+
+    def form(part, box, desc, d, h):
+        t = {lines[f"{part} 1 row 1 (a)"]: desc, lines[f"{part} 1 row 1 (d)"]: d, lines[f"{part} 1 row 1 (h)"]: h}
+        k, i = choices[f"{part} box"][box]
+        return fill(BLANK["8949"], t, {k: i})
+
+    def step(n, form_, line, val):
+        return {"Step": n, "Category": "Form 8949", "Form": form_, "Line": line, "Description": line,
+                "Correct Value": val, "Marks": 1, "Tolerance ($)": 1 if isinstance(val, int) else 0,
+                "Feedback if Wrong": "", "_key": None}
+    steps, n = [], 0
+    for form_, part, box, d, h in [("Form 8949", "I", "A", 5200, -2200), ("Form 8949", "II", "D", 12800, 6500),
+                                   ("Form 8949 #2", "I", "H", 7200, -2400), ("Form 8949 #3", "II", "K", 18600, 15200)]:
+        for line, val in [(f"{part} box", box), (f"{part} 1 row 1 (d)", d), (f"{part} 1 row 1 (h)", h)]:
+            n += 1
+            steps.append(step(n, form_, line, val))
+    key = AnswerKey("T", "t", 2025, steps, unexpected_marks=1)
+    # four separate forms, named so that file order differs from the key's copy order
+    files = [("a_K.pdf", form("II", "K", "BTC", "18,600", "15,200")), ("b_H.pdf", form("I", "H", "ETH", "7,200", "-2,400")),
+             ("c_D.pdf", form("II", "D", "Pacific", "12,800", "6,500")), ("d_A.pdf", form("I", "A", "Northgate", "5,200", "-2,200"))]
+    rows = grade(IRSReturn(files), key)
+    marked = [r for r in rows if r["Marks"]]
+    assert all(r["Result"] == "Correct" for r in marked), [(r["Form"], r["Line"], r["Student Value"]) for r in marked
+                                                          if r["Result"] != "Correct"]
+    assert not [r for r in rows if r["Category"] == "Extra forms"]        # split copies are not "extra"
+    assert {r["Line"][-3:] for r in rows if r["Category"] == "Unexpected entries"} == {"(a)"}   # key has no (a)
+    # a wrong box is still found through the proceeds, and marked wrong only on the box line
+    files[1] = ("b_G.pdf", form("I", "G", "ETH", "7,200", "-2,400"))
+    bad = [(r["Form"], r["Line"]) for r in grade(IRSReturn(files), key) if r["Result"] == "Wrong"]
+    assert bad == [("Form 8949 #2", "I box")]
+    # a missing box is reported as missing, never marked against another form
+    rows = grade(IRSReturn(files[:3]), key)
+    miss = [r for r in rows if r["Form"] == "Form 8949" and r["Line"].startswith("I ")]
+    assert all(r["Student Value"] is None and "not found" in r["Note"] for r in miss)
