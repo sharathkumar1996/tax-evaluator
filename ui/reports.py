@@ -9,7 +9,7 @@ import streamlit as st
 from batchreport import ALL, batch_summary, improper_submissions, integrity_for, missing_returns, mock_table, \
     top_mistakes
 from finalscore import FINAL, SO_FAR, final_scores
-from ui.core import (clean, course, ctx, data, global_filters, header, integrity, needs_db, outsiders, prepared,
+from ui.core import (clean, course, ctx, data, global_filters, header, integrity, key_hash, needs_db, outsiders, prepared,
                      ss, stamp, status_history)
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -76,15 +76,34 @@ def _deloitte(c):
     def pdf():
         pdata = programme_data(track, c["studs"], c["evs"], data.mcq, c["fc"], data.case_info, data.cfg, classes(),
                                data.trainers)
-        return deloitte_report_pdf(pdata, data.cfg, ctx.institute, min_att=data.min_att, low_perf=data.low_perf)
+        return deloitte_report_pdf(pdata, data.cfg, ctx.institute, min_att=data.min_att, low_perf=data.low_perf,
+                                   file_made=made() if in_pdf else None)
+
+    def made():
+        from ui.filemade import result
+        return result(c, off_roster=False)
+
+    def made_sheets():
+        import filemade as fm
+        r = made()
+        return fm.excel_sheets(r, fm.select(r, kinds))[:2]
 
     st.markdown("**Programme progress report (PDF)** – the big picture for Deloitte management: headline numbers, "
                 "readiness, progress per mock and class, batch comparison. No learner names, no integrity data.")
-    prepared("dl_pdf", "Prepare progress report", pdf, f"Deloitte_Form1040_Progress_Report_{stamp()}.pdf",
+    in_pdf = st.toggle("Include how the files were made (numbers only, no names)", value=False, key="dl_fm_pdf")
+    prepared("dl_pdf_made" if in_pdf else "dl_pdf", "Prepare progress report", pdf, f"Deloitte_Form1040_Progress_Report_{stamp()}.pdf",
              "application/pdf")
     st.markdown("**Learner report (Excel)** – every learner, one sheet per concern, class-wise attendance.")
-    prepared("dl_xlsx", "Prepare learner report",
-             lambda: deloitte_workbook(track, classes(), ctx.institute, min_att=data.min_att, low_perf=data.low_perf),
+    in_xls = st.toggle("Include how the files were made (adds sheets with learner names)", value=False,
+                       key="dl_fm_xls")
+    kinds = []
+    if in_xls:
+        import filemade as fm
+        kinds = st.pills("List learners whose files were", fm.KINDS[:3], selection_mode="multi", default=[fm.SCRIPT],
+                         key="dl_fm_kinds") or []
+    prepared(f"dl_xlsx_{'_'.join(k[:3] for k in sorted(kinds))}" if in_xls else "dl_xlsx", "Prepare learner report",
+             lambda: deloitte_workbook(track, classes(), ctx.institute, min_att=data.min_att, low_perf=data.low_perf,
+                                       extra=made_sheets() if in_xls and kinds else None),
              f"Deloitte_Form1040_Learner_Report_{stamp()}.xlsx", XLSX)
     _not_on_roster()
 
@@ -143,6 +162,27 @@ def _integrity(c):
     from integrity import DEFAULT_EVIDENCE, EVIDENCE_TYPES, MIN_LEVEL
     from integrity_report import integrity_excel, integrity_pdf
     scope = f"Batches: {', '.join(sorted({x['batch'] for x in c['studs']}))} · Mock returns: {', '.join(c['fc'])}"
+    COPY, MADE = "Copying checks", "How the file was made"
+    what = st.pills("What to include", [COPY, MADE], selection_mode="multi", default=[COPY], key="int_what",
+                    help="Choose one for a report on just that, or both for one combined report.") or []
+    if not what:
+        st.info("Choose what the report should include.")
+        return
+    made = None
+    if MADE in what:
+        import filemade as fm
+        from ui.filemade import filters
+        made = filters(c, "rp_fm")
+        st.caption(f"With these filters: {len(made[1]['students'])} learner(s), {len(made[1]['returns'])} return(s), "
+                   f"out of {len(made[0]['returns'])} returns checked.")
+    if COPY not in what:
+        res_, sel_, opts = made
+        k = key_hash(opts.encode())[:10]
+        prepared(f"fm_pdf_{k}", "Prepare PDF", lambda: fm.report_pdf(ctx.institute, scope, res_, sel_),
+                 f"How_files_were_made_{stamp()}.pdf", "application/pdf")
+        prepared(f"fm_xlsx_{k}", "Prepare Excel", lambda: fm.report_excel(scope, res_, sel_),
+                 f"How_files_were_made_{stamp()}.xlsx", XLSX)
+        return
     st.markdown("**Integrity report** – copying and shared files across the chosen mock returns.")
     with st.container(border=True):
         st.markdown("**Filters**")
@@ -169,9 +209,12 @@ def _integrity(c):
         cnt = {k: int((st0["Integrity"] == k).sum()) for k in MIN_LEVEL}
         st.caption(f"With these filters: {cnt['Very likely copied']} very likely copied, {cnt['Likely copied']} "
                    f"likely, {cnt['Review']} for review, out of {len(st0)} students · {len(r0['pairs'])} pairs.")
-    prepared("int_pdf", "Prepare PDF", lambda: integrity_pdf(ctx.institute, scope, res()),
+    k = key_hash(f"{sorted(ev)}|{lvl}|{mm_}|{sb}|{made[2] if made else ''}".encode())[:10]
+    extra = made[:2] if made else None
+    prepared(f"int_pdf_{k}", "Prepare PDF", lambda: integrity_pdf(ctx.institute, scope, res(), extra),
              f"Integrity_report_{stamp()}.pdf", "application/pdf")
-    prepared("int_xlsx", "Prepare Excel", lambda: integrity_excel(scope, res()), f"Integrity_report_{stamp()}.xlsx",
+    prepared(f"int_xlsx_{k}", "Prepare Excel", lambda: integrity_excel(scope, res(), extra),
+             f"Integrity_report_{stamp()}.xlsx",
              XLSX)
 
 

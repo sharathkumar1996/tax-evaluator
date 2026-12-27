@@ -75,7 +75,8 @@ def _counts(res):
     return n, c
 
 
-def integrity_pdf(institute, scope, res):
+def integrity_pdf(institute, scope, res, file_made=None):
+    """file_made: (result, selection) of filemade, to add 'How the files were made'."""
     buf = io.BytesIO()
     size = landscape(A4)
     doc = SimpleDocTemplate(buf, pagesize=size, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm,
@@ -108,6 +109,9 @@ def integrity_pdf(institute, scope, res):
           _table(flagged.drop(columns=["Returns"]) if not flagged.empty else flagged)]
     if not res["id_checks"].empty:
         s += [Paragraph("Student ID checks", H2), _table(res["id_checks"])]
+    if file_made:
+        from filemade import pdf_section
+        s += [PageBreak(), Paragraph("How the files were made", H1)] + pdf_section(*file_made, W) + [PageBreak()]
     s += [Paragraph("How the score is made", H2),
           Paragraph(_esc("Each piece of evidence adds points (capped at 100): " +
                          "; ".join(f"{t} ({p})" for k, (p, t) in SIGNALS.items() if k != "same_content") +
@@ -127,7 +131,7 @@ def integrity_pdf(institute, scope, res):
     return buf.getvalue()
 
 
-def integrity_excel(scope, res):
+def integrity_excel(scope, res, file_made=None):
     buf = io.BytesIO()
     n, c = _counts(res)
     summary = pd.DataFrame([("Scope", scope), ("Filters", res.get("filters", "")), ("Students checked", n),
@@ -142,6 +146,11 @@ def integrity_excel(scope, res):
                           ("ID checks", "id_checks")]:
             df = res.get(key, pd.DataFrame())
             (df if not df.empty else pd.DataFrame({"Note": ["Nothing found"]})).to_excel(xw, sheet_name=name, index=False)
+        if file_made:
+            from filemade import excel_sheets
+            for name, df in excel_sheets(*file_made):
+                (df if not df.empty else pd.DataFrame({"Note": ["Nothing found"]})).to_excel(xw, sheet_name=name,
+                                                                                          index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = min(

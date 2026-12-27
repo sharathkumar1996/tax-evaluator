@@ -2,7 +2,8 @@
 training stands, how each batch is doing and how many learners are on track for deployment. No learner names.
 
 Built from the same learner tracker as the Deloitte Excel (attendance.tracker), so the numbers always agree.
-Deliberately leaves out the integrity check (copying flags); it is not part of this report.
+Deliberately leaves out the integrity check (copying flags); it is not part of this report. How the submitted files
+were made can be added on request (off by default) - counts only.
 
 Every learner gets one readiness status:
   On track                 no concern raised so far
@@ -181,7 +182,9 @@ def key_messages(data, cfg, min_att, low_perf):
     return out
 
 
-def deloitte_report_pdf(data, cfg, institute="Simandhar Education", min_att=80.0, low_perf=70.0, as_of=None):
+def deloitte_report_pdf(data, cfg, institute="Simandhar Education", min_att=80.0, low_perf=70.0, as_of=None,
+                        file_made=None):
+    """file_made: filemade.analyse() result to add 'How the files were made' (numbers only); None leaves it out."""
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=13 * mm,
                             bottomMargin=15 * mm, title="Programme progress report - Deloitte Form 1040 training",
@@ -272,6 +275,13 @@ def deloitte_report_pdf(data, cfg, institute="Simandhar Education", min_att=80.0
                                          "far. A learner can have more than one concern.", SMALL),
                                _table(data["concerns"][["Concern", "Learners"]], [40, 12], W * 0.55)]))
 
+    if file_made is not None and not file_made["returns"].empty:
+        from filemade import counts
+        story.append(KeepTogether([Paragraph("How the submitted files were made", H2),
+                                   Paragraph("Number of mock returns by the program that wrote the PDF. A return is "
+                                             "counted once, under its most unusual file. This shows how a file was "
+                                             "saved; it is not a finding about any learner's work.", SMALL),
+                                   _table(counts(file_made, "Mock"), [12, 10, 16, 14, 12, 16, 12], W)]))
     story.append(Spacer(1, 8))
     story.append(Paragraph("Readiness: On track = no concern so far; Needs attention = one concern; Needs urgent "
                            "attention = two or more concerns, or no class, mock return or MCQ test at all. Final score: "

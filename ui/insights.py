@@ -60,6 +60,12 @@ def _one_batch(c, sel_b):
 
 def _integrity(c, sel_b):
     from integrity_report import CAUTION
+    what = st.segmented_control("Check", ["Copying checks", "How the file was made"], default="Copying checks",
+                                key="in_int", label_visibility="collapsed")
+    if what == "How the file was made":
+        from ui.filemade import show
+        show(c, "in_fm")
+        return
     with st.spinner("Comparing returns..."):
         res = integrity(tuple(c["fc"]))
     if res is None:

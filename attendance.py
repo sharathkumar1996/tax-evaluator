@@ -593,7 +593,8 @@ def flag_list(track, flag):
     return t[[c for c in cols if c in t.columns]].sort_values(["Batch", "Student ID"]).reset_index(drop=True)
 
 
-def deloitte_workbook(track, classes, institute="Simandhar Education", as_of=None, min_att=80.0, low_perf=70.0):
+def deloitte_workbook(track, classes, institute="Simandhar Education", as_of=None, min_att=80.0, low_perf=70.0,
+                      extra=None):
     """Branded Excel for Deloitte: summary, every learner, one sheet per concern and class-wise attendance.
     Learners with an improper mock submission are highlighted in Simandhar maroon on every sheet."""
     import io
@@ -612,6 +613,7 @@ def deloitte_workbook(track, classes, institute="Simandhar Education", as_of=Non
     for f in [FLAG_LOW_ATT, FLAG_MOCK, FLAG_IMPROPER, FLAG_MCQ, FLAG_LOW_PERF, FLAG_ALL]:
         sheets.append((f, flag_list(track, f)))
     sheets.append(("Class-wise", classes))
+    sheets += extra or []                     # e.g. how the files were made, when the user asks for it
     improper_ids = set(track.loc[track["Flags"].str.contains(FLAG_IMPROPER, regex=False), "Student ID"]) \
         if not track.empty else set()
 

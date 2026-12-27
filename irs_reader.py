@@ -903,7 +903,7 @@ class IRSReturn:
         self.n_pages = 0
         counts, seen_hashes = {}, set()
         files = sorted(files, key=lambda f: f[0].lower())
-        any_widgets = False
+        any_widgets, programs = False, set()        # programs that wrote the files (named when nothing is readable)
         for fname, data in files:
             h = hashlib.sha256(data).hexdigest()
             if h in seen_hashes:
@@ -916,6 +916,7 @@ class IRSReturn:
                     rd.decrypt("")
                 pages = rd.pages
                 n = len(pages)
+                programs.add(str((rd.metadata or {}).get("/Producer") or "").strip()[:60])
             except Exception as e:
                 raise ReaderError(f"{fname} is not a readable PDF ({type(e).__name__}).")
             if n > max_pages:
@@ -993,8 +994,10 @@ class IRSReturn:
                 self.notes.append(f"{fname}: several forms share field names in this file (it looks merged). "
                                   "Merging can mix up entries - upload each form as a separate PDF.")
         if not any_widgets:
+            programs.discard("")
             raise ReaderError("None of the files has fillable boxes. They look printed or flattened: open the "
-                              "fillable IRS form, fill it in, save it (File > Save) and upload the saved file.")
+                              "fillable IRS form, fill it in, save it (File > Save) and upload the saved file."
+                              + (f" (Written by: {', '.join(sorted(programs))[:120]}.)" if programs else ""))
         if not self.copies:
             raise ReaderError("No IRS form pages were recognised in the uploaded file(s).")
         self._drop_blank_duplicates(counts)
