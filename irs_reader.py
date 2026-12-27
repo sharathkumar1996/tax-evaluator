@@ -237,13 +237,21 @@ def _widgets(page):
             w.kind = "check"
             on = []
             try:
-                on = [str(k) for k in a["/AP"]["/N"].keys() if str(k) != "/Off"]
+                look = a["/AP"]["/N"].get_object()
+                if not hasattr(look, "get_data"):           # one drawing instead of a list of states: see below
+                    on = [str(k) for k in look.keys() if str(k) != "/Off"]
             except Exception:
                 pass
-            w.state = on[0] if on else "/On"
+            typed = str(v).strip() if isinstance(v, str) and not str(v).startswith("/") else ""
+            w.state = on[0] if on else "/" + (typed or "On")
             asv = a.get("/AS")
             if asv is not None:
                 w.value = str(asv) != "/Off"
+                if not w.value and typed and "/" + typed == w.state:
+                    # Some PDF programs store a tick only as plain text ('5' instead of the name /5), leave the box
+                    # at Off and replace its list of states by one drawing. A cleared box is saved as /Off, so this
+                    # is a real tick.
+                    w.value, w.source = True, "value"
             else:
                 w.value = v is not None and str(v) == w.state
             w.key = f"{full}#{w.state}"

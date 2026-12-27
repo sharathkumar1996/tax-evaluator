@@ -2,6 +2,8 @@
 boxes: they keep it only in the box's look (appearance) or only in the form's XFA data copy. Those entries
 must still be read, and a blank copy of a form uploaded next to the filled one must not be marked."""
 import io
+
+import pytest
 import re
 
 from pypdf import PdfReader, PdfWriter
@@ -92,3 +94,27 @@ def test_two_filled_copies_are_both_kept():
     a, b = fill(BLANK["SCH C"], {LC["31"]: "52000"}), fill(BLANK["SCH C"], {LC["31"]: "9000"})
     r = IRSReturn([("S1_C1_A.pdf", a), ("S1_C1_B.pdf", b)])
     assert r.value("SCH C", "31")[0] == 52000 and r.value("SCH C #2", "31")[0] == 9000
+
+
+@pytest.mark.parametrize("one_drawing", [False, True])
+def test_tick_stored_only_as_text_is_read(one_drawing):
+    """A program that saves a tick as the text '1' (not the name /1) and leaves the look at Off (Dec 2026)."""
+    import io as _io
+    from pypdf import PdfReader as _R, PdfWriter as _W
+    from pypdf.generic import NameObject as _N, TextStringObject as _T
+    from helpers import BLANK_1040 as _B
+    from readers import read_return as _read
+    w = _W(clone_from=_R(_io.BytesIO(_B.read_bytes())))
+    for page in w.pages:
+        for ref in page.get("/Annots", []):
+            a = ref.get_object()
+            if str(a.get("/T")) == "c1_10[0]":
+                a[_N("/V")], a[_N("/AS")] = _T("1"), _N("/Off")
+                if one_drawing:
+                    a["/AP"][_N("/N")] = a["/AP"]["/N"]["/1"]
+    buf = _io.BytesIO()
+    w.write(buf)
+    ret = _read([("1040.pdf", buf.getvalue())])
+    assert ret.value("1040", "virtual_currency")[0] == "Yes"
+    blank = _read([("1040.pdf", _B.read_bytes())])
+    assert blank.value("1040", "virtual_currency")[0] in ("", None)
