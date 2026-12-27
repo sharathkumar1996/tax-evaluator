@@ -67,9 +67,9 @@ def _run(url, page, cohort, **state):
 CASES = ([(p, {}) for p in ("cohorts", "evaluate", "learners", "progress", "submissions", "insights", "reports", "help")]
          + [("setup", {"set_sec": s}) for s in ("Batches", "Mock returns", "Attendance", "MCQ marks",
                                                  "Settings")]
-         + [("insights", {"in_sec": "Integrity", "in_int": w}) for w in ("Copying checks", "How the file was made")]
+         + [("insights", {"in_sec": "Integrity", "in_int": w}) for w in ("Script-filled forms", "Copying checks", "How the file was made")]
          + [("reports", {"rp_for": "Integrity", "int_what": w})
-            for w in (["Copying checks"], ["How the file was made"], ["Copying checks", "How the file was made"], [])]
+            for w in (["Script-filled forms (proof)"], ["Script-filled forms (proof)", "Copying checks"], ["Copying checks"], ["How the file was made"], ["Copying checks", "How the file was made"], [])]
          + [("reports", {"rp_for": "Deloitte", "dl_fm_pdf": x, "dl_fm_xls": x}) for x in (False, True)]
          + [("admin", {"ad_sec": s}) for s in ("Run history", "Change log", "Erase data")])
 

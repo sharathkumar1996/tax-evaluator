@@ -80,30 +80,24 @@ def _deloitte(c):
                                    file_made=made() if in_pdf else None)
 
     def made():
-        from ui.filemade import result
+        from ui.proof import result
         return result(c, off_roster=False)
 
     def made_sheets():
-        import filemade as fm
-        r = made()
-        return fm.excel_sheets(r, fm.select(r, kinds))[:2]
+        import proof
+        return proof.sheets(made())
 
     st.markdown("**Programme progress report (PDF)** – the big picture for Deloitte management: headline numbers, "
                 "readiness, progress per mock and class, batch comparison. No learner names, no integrity data.")
-    in_pdf = st.toggle("Include how the files were made (numbers only, no names)", value=False, key="dl_fm_pdf")
+    in_pdf = st.toggle("Include script-filled forms (numbers only, no names)", value=False, key="dl_fm_pdf")
     prepared("dl_pdf_made" if in_pdf else "dl_pdf", "Prepare progress report", pdf, f"Deloitte_Form1040_Progress_Report_{stamp()}.pdf",
              "application/pdf")
     st.markdown("**Learner report (Excel)** – every learner, one sheet per concern, class-wise attendance.")
-    in_xls = st.toggle("Include how the files were made (adds sheets with learner names)", value=False,
+    in_xls = st.toggle("Include script-filled forms (adds the proven cases with names and evidence)", value=False,
                        key="dl_fm_xls")
-    kinds = []
-    if in_xls:
-        import filemade as fm
-        kinds = st.pills("List learners whose files were", fm.KINDS[:3], selection_mode="multi", default=[fm.SCRIPT],
-                         key="dl_fm_kinds") or []
-    prepared(f"dl_xlsx_{'_'.join(k[:3] for k in sorted(kinds))}" if in_xls else "dl_xlsx", "Prepare learner report",
+    prepared("dl_xlsx_made" if in_xls else "dl_xlsx", "Prepare learner report",
              lambda: deloitte_workbook(track, classes(), ctx.institute, min_att=data.min_att, low_perf=data.low_perf,
-                                       extra=made_sheets() if in_xls and kinds else None),
+                                       extra=made_sheets() if in_xls else None),
              f"Deloitte_Form1040_Learner_Report_{stamp()}.xlsx", XLSX)
     _not_on_roster()
 
@@ -162,12 +156,29 @@ def _integrity(c):
     from integrity import DEFAULT_EVIDENCE, EVIDENCE_TYPES, MIN_LEVEL
     from integrity_report import integrity_excel, integrity_pdf
     scope = f"Batches: {', '.join(sorted({x['batch'] for x in c['studs']}))} · Mock returns: {', '.join(c['fc'])}"
-    COPY, MADE = "Copying checks", "How the file was made"
-    what = st.pills("What to include", [COPY, MADE], selection_mode="multi", default=[COPY], key="int_what",
-                    help="Choose one for a report on just that, or both for one combined report.") or []
+    PROOF, COPY, MADE = "Script-filled forms (proof)", "Copying checks", "How the file was made"
+    what = st.pills("What to include", [PROOF, COPY, MADE], selection_mode="multi", default=[PROOF], key="int_what",
+                    help="Script-filled forms is always its own report and lists only what the files prove. The other "
+                         "two can be separate or one combined report.") or []
     if not what:
         st.info("Choose what the report should include.")
         return
+    if PROOF in what:
+        import proof
+        from ui.proof import result as proof_result
+        pr = proof_result(c)
+        n = dict(proof.headline(pr))
+        st.markdown("**Forms filled by a script** – only returns where the file itself proves it, with the evidence.")
+        st.caption(f"{n[proof.SCRIPT]} proved, {n[proof.CLEAR]} no finding, {n[proof.UNCHECKED]} not checked yet"
+                   + (" (add their files under Insights → Integrity → Script-filled forms)." if n[proof.UNCHECKED] else "."))
+        k = key_hash(pr["returns"].to_csv().encode())[:10]
+        prepared(f"pf_pdf_{k}", "Prepare evidence PDF", lambda: proof.report_pdf(ctx.institute, scope, pr),
+                 f"Script_filled_forms_{stamp()}.pdf", "application/pdf")
+        prepared(f"pf_xlsx_{k}", "Prepare evidence Excel", lambda: proof.report_excel(scope, pr),
+                 f"Script_filled_forms_{stamp()}.xlsx", XLSX)
+        if what == [PROOF]:
+            return
+        st.divider()
     made = None
     if MADE in what:
         import filemade as fm

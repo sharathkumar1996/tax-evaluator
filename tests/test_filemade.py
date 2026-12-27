@@ -116,22 +116,3 @@ def test_in_the_integrity_report_only_when_chosen():
     assert "How the files were made" in _text(integrity_pdf("S", "x", integ, both))
     names = lambda *a: load_workbook(io.BytesIO(integrity_excel("x", integ, *a))).sheetnames
     assert not any(n.startswith("File - ") for n in names()) and "File - learners" in names(both)
-
-
-def test_in_the_deloitte_reports_only_when_chosen():
-    from attendance import deloitte_workbook, tracker
-    from deloitte_pdf import deloitte_report_pdf, programme_data
-    from finalscore import DEFAULTS, SO_FAR, final_scores
-    studs = [dict(s) for s in ROSTER]
-    evs = [dict(e, on_time=True, name="", batch="Batch-1") for e in EVALS if e["student_id"] != "X"]
-    fc, imp = ["M01", "M02"], pd.DataFrame()
-    scores = final_scores(studs, evs, [], fc, DEFAULTS, view=SO_FAR)
-    track = tracker(studs, [], evs, [], fc, imp, scores, DEFAULTS)
-    pdata = programme_data(track, studs, evs, [], fc, {}, DEFAULTS)
-    res = fm.analyse(evs, FPS, ROSTER)
-    off, on = _text(deloitte_report_pdf(pdata, DEFAULTS)), _text(deloitte_report_pdf(pdata, DEFAULTS, file_made=res))
-    assert "submitted files were made" not in off and "submitted files were made" in on
-    assert "Learner A" not in on and "pypdf" not in on                              # numbers only
-    sheets = fm.excel_sheets(res, fm.select(res, [fm.SCRIPT]))[:2]
-    names = lambda **k: load_workbook(io.BytesIO(deloitte_workbook(track, pd.DataFrame(), **k))).sheetnames
-    assert "File - learners" not in names() and "File - learners" in names(extra=sheets)

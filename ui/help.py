@@ -83,10 +83,14 @@ Compares returns of the same mock: identical files, files saved over another lea
 IDs, the same unusual wrong answers, identical typing habits, and files built on the trainer's correct return.
 It refreshes by itself when returns are added. Treat results as leads to check, not proof.
 
-**How the file was made** (second tab) shows which program wrote each PDF: a normal save, another PDF tool, no save date
+**Script-filled forms** (first tab) lists only returns where the file itself proves that a script filled the boxes. A perfect
+score, a fast upload, a missing save date or a browser is never treated as evidence; anything unproved is *No finding*.
+For mocks marked before this check existed, add the same zips under *Check a mock that is already marked* – marks do not
+change. The evidence report is under **Reports → Integrity**, and stays out of the Deloitte reports unless switched on.
+
+**How the file was made** (last tab, for information) shows which program wrote each PDF: a normal save, another PDF tool, no save date
 (a browser or a script), or a script or code library such as pypdf. Filter by type, program and number of mocks. It covers mocks marked earlier too.
-It cannot tell who worked out the answers, and never changes a mark. In **Reports → Integrity** choose *Copying checks*,
-*How the file was made* or both. In **Reports → Deloitte** it is left out unless you switch it on.
+It cannot tell who worked out the answers, and never changes a mark. In **Reports → Integrity** choose what to include.
 
 ### Admin
 **Run history** records every evaluation run – what was uploaded and why each file was evaluated, skipped or failed.

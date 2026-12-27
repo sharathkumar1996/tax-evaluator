@@ -1209,7 +1209,19 @@ class DB:
         every cohort that uses the case."""
         self.tx(lambda c: self._write_fingerprints(c, sid, case_id, fps, ANY_COHORT))
 
-    def fingerprints(self, case_ids=None, cohort=None):
+    def replace_fingerprints(self, sid, case_id, kind, fps, cohort):
+        """Replace one kind of evidence of a marked return; its marks and other evidence stay untouched."""
+        rows = [(cohort, sid, case_id, k, str(v)[:200], str(d or "")[:300]) for k, v, d in fps if k == kind]
+
+        def run(c):
+            c.execute("DELETE FROM fingerprints WHERE cohort_id = ? AND student_id = ? AND case_id = ? AND kind = ?",
+                      (cohort, sid, case_id, kind))
+            if rows:
+                c.executemany("INSERT INTO fingerprints (cohort_id, student_id, case_id, kind, value, detail) "
+                              "VALUES (?, ?, ?, ?, ?, ?)", rows)
+        self.tx(run)
+
+    def fingerprints(self, case_ids=None, cohort=None, kind=None):
         """Fingerprints of the cases: one cohort's learners plus the trainer's (cohort None: everything)."""
         sql, p, where = "SELECT student_id, case_id, kind, value, detail FROM fingerprints", [], []
         if case_ids:
@@ -1218,6 +1230,9 @@ class DB:
         if cohort:
             where.append("cohort_id IN (?, ?)")
             p += [cohort, ANY_COHORT]
+        if kind:
+            where.append("kind = ?")
+            p.append(kind)
         return self.rows(sql + (" WHERE " + " AND ".join(where) if where else ""), tuple(p))
 
     def evaluations(self, student_id=None, cohort=None):

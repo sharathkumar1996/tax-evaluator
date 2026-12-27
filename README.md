@@ -27,6 +27,7 @@ results exist only in the open browser tab.
 | `bulk.py` | Groups a bulk upload (PDFs / zips) into one return per student, with zip safety limits |
 | `report_pdf.py` | Builds the student PDF report |
 | `db.py` | Saves cohorts, batches, students, case keys, scores and mistakes (Neon Postgres); change log |
+| `proof.py`, `ui/proof.py` | Script-filled forms: proof from inside the PDF and the evidence report; unproved = no finding |
 | `filemade.py`, `ui/filemade.py` | How each file was made: the program that wrote it, filters and report |
 | `batchreport.py` | Batch summary, per-mock results, common mistakes, returns not received, integrity per batch |
 | `batch_pdf.py` | Consolidated batch report (PDF and Excel) for the trainers |
@@ -105,7 +106,7 @@ is written to **Admin → Change log** with who made it (the name in the sidebar
 Reports → Deloitte → **Prepare progress report**. A short,
 Simandhar-branded big-picture report for Deloitte management: headline numbers, deployment readiness, key messages,
 average score per mock and attendance per class date, batch comparison and concerns at a glance. No learner names and
-no integrity check. *Include how the files were made* (off by default) adds a table of counts to this PDF, or sheets
+no integrity check. *Include script-filled forms* (off by default) adds a table of counts to this PDF, or sheets
 with learner names to the Excel learner report.
 
 Readiness (also a column in the tracker and the Excel learner report): **On track** = no concern; **Needs attention**

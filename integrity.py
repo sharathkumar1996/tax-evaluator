@@ -352,6 +352,8 @@ def fingerprints(files, ret=None):
             out.append(("author", author[:120], f"{name}: author '{author[:60]}'"))
     if fillable and hasattr(ret, "copies"):
         out += _style(ret)
+        from proof import records                 # which program typed each box (proof.py)
+        out += records(files)
     # one row per (kind, value)
     seen, uniq = set(), []
     for k, v, d in out:
