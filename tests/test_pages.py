@@ -105,7 +105,9 @@ def test_management_columns_can_be_chosen(url):
     box.set_value(["M01 / 100"]).run()
     next(b for b in at.button if b.label == "Prepare results").click().run()
     assert not at.exception
-    data = next(v for k, v in at.session_state.filtered_state.items() if k.startswith("file_res_"))
+    kept = at.session_state._state
+    data = next(v for d in (kept._new_session_state, kept._old_state) for k, v in d.items()
+                if str(k).startswith("file_res_"))
     ws = load_workbook(io.BytesIO(data))["Progress so far"]
     assert [c.value for c in ws[1]] == ["Student ID", "Name", "M01 / 100"]
     assert {r[0].value: r[2].value for r in ws.iter_rows(min_row=2)}["164001"] == 55
