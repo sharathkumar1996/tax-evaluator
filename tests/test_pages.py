@@ -105,7 +105,9 @@ def test_management_columns_can_be_chosen(url):
     box.set_value(["M01 / 100"]).run()
     next(b for b in at.button if b.label == "Prepare results").click().run()
     assert not at.exception
-    kept = at.session_state._state
+    kept = at.session_state
+    while hasattr(kept, "_state"):                        # AppTest wraps the session state
+        kept = kept._state
     data = next(v for d in (kept._new_session_state, kept._old_state) for k, v in d.items()
                 if str(k).startswith("file_res_"))
     ws = load_workbook(io.BytesIO(data))["Progress so far"]
