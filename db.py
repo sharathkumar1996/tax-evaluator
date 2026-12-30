@@ -680,6 +680,8 @@ class DB:
         cohort's roster or updates them there; a blank email keeps the one already saved. New batch names are added
         to the cohort's batches. Enrolments in other cohorts are not touched."""
         co, t = self._co(cohort), now()
+        if any(str(r[0] or "").strip().upper() in ("", "NAN", "NONE") for r in recs):
+            raise ValueError("A learner has no Student ID.")                 # blank IDs would overwrite each other
         rows = [(co, r[0], r[1], r[2], (r[3] if len(r) > 3 else "") or None, t) for r in recs]
 
         def f(c):

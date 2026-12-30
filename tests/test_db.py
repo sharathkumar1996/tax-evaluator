@@ -196,3 +196,13 @@ def test_outside_attendance_saved_apart_and_moved_when_joining_roster(db):
     db.save_outside_attendance("2026-12-03", ["Batch 1"], [rec], "s")
     db.erase_attendance("2026-12-03")
     assert db.outside_attendance() == []
+
+
+def test_a_blank_student_id_is_refused_not_saved_as_nan(tmp_path):
+    from db import DB
+    d = DB(f"sqlite:///{tmp_path}/b.db")
+    for bad in ("NAN", "", None):
+        with pytest.raises(ValueError):
+            d.upsert_students([("1", "A", "B"), (bad, "X", "B")])
+    assert d.students() == []
+    d.close()

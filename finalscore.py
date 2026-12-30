@@ -142,6 +142,20 @@ def final_scores(students, evaluations, mcq, final_cases, settings, view=FINAL, 
     return pd.DataFrame(rows)
 
 
+def add_mock_marks(df, evaluations, final_cases):
+    """The final_scores table with one column per mock return ('<case> / 100', in course order), placed before
+    'Average return score'. Blank = not submitted (or not evaluated yet), so it is never mistaken for a 0."""
+    if df.empty:
+        return df
+    pct = {(e["student_id"], e["case_id"]): e["pct"] for e in evaluations}
+    out, at = df.copy(), df.columns.get_loc("Average return score")
+    for k, cid in enumerate(final_cases):
+        got = [pct.get((sid, cid)) for sid in df["Student ID"]]
+        out.insert(at + k, f"{cid} / 100",
+                   [None if p is None else _r(100 * min(max(float(p), 0), 1)) for p in got])
+    return out
+
+
 # ------------------------------------------------------------------ MCQ upload
 class MCQError(Exception):
     pass

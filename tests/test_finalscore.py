@@ -119,3 +119,25 @@ def test_mcq_bad_cells_are_reported():
         parse_mcq(df, S)
     with pytest.raises(MCQError, match="outside 1-4"):
         parse_mcq(pd.DataFrame({"Student ID": ["1"], "Test 5": [1]}), S)
+
+
+def test_mock_wise_marks_one_column_per_mock_blank_when_not_submitted():
+    from finalscore import add_mock_marks
+    evals = [ev("A", CASES[0], 0.8867), ev("A", CASES[2], 0.0)]
+    df = add_mock_marks(final_scores(STUDENTS, evals, [], CASES[:3], S, view=SO_FAR), evals, CASES[:3])
+    cols = [f"{c} / 100" for c in CASES[:3]]
+    at = list(df.columns).index("Average return score")
+    assert list(df.columns)[at - 3:at] == cols
+    a = row(df, "A")
+    assert a[cols[0]] == 88.67 and a[cols[2]] == 0
+    assert a[cols[1]] is None or a[cols[1]] != a[cols[1]]                 # not submitted: blank, not 0
+
+
+def test_results_workbook_has_filter_arrows_and_only_the_chosen_columns():
+    import io
+    from openpyxl import load_workbook
+    from scorecard import results_workbook
+    df = final_scores(STUDENTS, [], [], CASES, S, view=SO_FAR)[["Student ID", "Name", "Total / 100"]]
+    ws = load_workbook(io.BytesIO(results_workbook(df, S, [], SO_FAR)))["Progress so far"]
+    assert [c.value for c in ws[1]] == ["Student ID", "Name", "Total / 100"]
+    assert ws.auto_filter.ref == ws.dimensions and ws.freeze_panes == "A2"
