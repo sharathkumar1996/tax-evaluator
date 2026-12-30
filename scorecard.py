@@ -138,7 +138,9 @@ def results_workbook(df, settings, history, view=FINAL):
                                              "reason", "changed_at"]).to_excel(xw, sheet_name="Status changes",
                                                                                index=False)
         for ws in xw.book.worksheets:
+            ws.freeze_panes = "A2"
+            ws.auto_filter.ref = ws.dimensions                       # filter arrows on every heading
             for col in ws.columns:
                 ws.column_dimensions[col[0].column_letter].width = min(
-                    max(len(str(c.value or "")) for c in col) + 2, 40)
+                    max(len(str(c.value or "")) for c in col) + 4, 40)
     return buf.getvalue()

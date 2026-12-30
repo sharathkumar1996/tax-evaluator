@@ -8,7 +8,7 @@ import streamlit as st
 
 from batchreport import ALL, batch_summary, improper_submissions, integrity_for, missing_returns, mock_table, \
     top_mistakes
-from finalscore import FINAL, SO_FAR, final_scores
+from finalscore import FINAL, SO_FAR, add_mock_marks, final_scores
 from ui.core import (clean, course, ctx, data, global_filters, header, integrity, key_hash, needs_db, outsiders, prepared,
                      ss, stamp, status_history)
 
@@ -138,8 +138,16 @@ def _management(c):
         return zb.getvalue()
 
     tag = "Final_results" if view == FINAL else "Progress"
-    st.markdown("**Results workbook (Excel)** – every learner's marks, with the on-time change log.")
-    prepared(f"res_{view}", "Prepare results", lambda: results_workbook(df, data.cfg, status_history(), view),
+    st.markdown("**Results workbook (Excel)** – every learner's marks, mock by mock, with the on-time change log. "
+                "Every heading has a filter arrow in Excel.")
+    full = add_mock_marks(df, c["evs"], c["fc"])
+    choices = [x for x in full.columns if x not in ("Student ID", "Name")]
+    picked = st.multiselect("Columns to include", choices, default=choices, key=f"rp_cols_{view}",
+                            help="Student ID and Name are always included. Remove the columns you don't need; clear "
+                                 "the box and pick a few to make a short sheet.")
+    table = full[["Student ID", "Name"] + [x for x in choices if x in picked]]
+    prepared(f"res_{view}_{key_hash('|'.join(table.columns).encode())[:10]}", "Prepare results",
+             lambda: results_workbook(table, data.cfg, status_history(), view),
              f"{tag}_{stamp()}.xlsx", XLSX)
     st.markdown(f"**Scorecards (PDF)** – one per learner ({len(df)}).")
     prepared(f"cards_{view}", "Prepare scorecards", cards, f"Scorecards_{stamp()}.zip")

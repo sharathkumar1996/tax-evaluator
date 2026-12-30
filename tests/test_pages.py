@@ -96,3 +96,20 @@ def test_a_learner_who_joins_again_starts_fresh(url):
     d.close()
     sub = dict((m.label, m.value) for m in _run(url, "submissions", "C2").metric)
     assert sub.get("Evaluated", "0") == "0"
+
+
+def test_management_columns_can_be_chosen(url):
+    at = _run(url, "reports", "C1", rp_for="Management")
+    box = next(m for m in at.multiselect if m.label == "Columns to include")
+    assert "M01 / 100" in box.options and box.value == box.options         # M02 has no results yet: not listed
+    box.set_value(["M01 / 100"]).run()
+    next(b for b in at.button if b.label == "Prepare results").click().run()
+    assert not at.exception
+    kept = at.session_state
+    while hasattr(kept, "_state"):                        # AppTest wraps the session state
+        kept = kept._state
+    data = next(v for d in (kept._new_session_state, kept._old_state) for k, v in d.items()
+                if str(k).startswith("file_res_"))
+    ws = load_workbook(io.BytesIO(data))["Progress so far"]
+    assert [c.value for c in ws[1]] == ["Student ID", "Name", "M01 / 100"]
+    assert {r[0].value: r[2].value for r in ws.iter_rows(min_row=2)}["164001"] == 55

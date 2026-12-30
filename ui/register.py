@@ -10,6 +10,12 @@ from ui.core import (admin_ok, ctx, data, editor_key, grid_diff, header, needs_d
                      staff_name)
 
 
+def _sid(v):
+    """A Student ID cell as text; '' for a blank cell (an empty cell can arrive as NaN, which must not become 'NAN')."""
+    s = "" if v is None or pd.isna(v) else str(v).strip().upper()
+    return "" if s in ("NAN", "NONE") else s
+
+
 def _who():
     return staff_name() or "staff"
 
@@ -41,10 +47,12 @@ def _roster_upload(up):
         if not cid_:
             st.error("No 'Student ID' column found.")
             return
-        recs = []
+        recs, no_id = [], []
         for _, r in rdf.iterrows():
-            sid_ = str(r[cid_]).strip().upper()
-            if sid_ and sid_ != "NAN":
+            sid_ = _sid(r[cid_])
+            if not sid_ and cnm and pd.notna(r[cnm]):
+                no_id.append(str(r[cnm]).strip())
+            if sid_:
                 em_ = str(r[cem]).strip().lower() if cem and pd.notna(r[cem]) else ""
                 recs.append((sid_, str(r[cnm]).strip() if cnm and pd.notna(r[cnm]) else "",
                              str(r[cbt]).strip() if cbt and pd.notna(r[cbt]) else "Unassigned",
@@ -52,6 +60,13 @@ def _roster_upload(up):
     except Exception as e:
         st.error(f"Could not read the roster: {e}")
         return
+    if no_id:
+        st.warning(f"{len(no_id)} learner(s) have no Student ID and will **not** be added: {', '.join(no_id[:20])}"
+                   f"{'…' if len(no_id) > 20 else ''}. Fill in their IDs and upload again.", icon=":material/badge:")
+    twice = sorted({r[0] for r in recs if [x[0] for x in recs].count(r[0]) > 1})
+    if twice:
+        st.warning(f"Student ID(s) used more than once in this file: {', '.join(twice[:10])}. Only the last row of each "
+                   "is kept.", icon=":material/content_copy:")
     new_b = sorted({r[2] for r in recs} - set(data.batch_names))
     st.write(f"**{len(recs)}** learners in the file" + (f", {sum(1 for x in recs if x[3])} with an email."
                                                        if cem else " – no Email column.")
@@ -97,12 +112,14 @@ def _roster_table():
     for old, new in changed:
         if str(new["Student ID"]).strip().upper() != old["Student ID"]:
             problems.append(f"Student ID {old['Student ID']} can't be edited in the table – use *Fix a Student ID*.")
-    for r in added:
-        sid_ = str(r.get("Student ID") or "").strip().upper()
+    new_ids = [_sid(r.get("Student ID")) for r in added]
+    for r, sid_ in zip(added, new_ids):
         if not sid_:
             problems.append("A new row has no Student ID.")
         elif sid_ in data.roster:
             problems.append(f"{sid_} is already on this cohort's roster.")
+        elif new_ids.count(sid_) > 1:
+            problems.append(f"{sid_} is used in more than one new row.")
         if not str(r.get("Name") or "").strip():
             problems.append(f"{sid_ or 'A new row'} needs a name.")
     with_res = [d for d in deleted if n_res.get(d["Student ID"])]
@@ -123,7 +140,7 @@ def _roster_table():
             ctx.db.update_student(old["Student ID"], new["Name"], new["Batch"], new["Email"], by=_who(),
                                   cohort=ctx.cohort)
         if added:
-            ctx.db.upsert_students([(str(r["Student ID"]).strip().upper(), str(r["Name"]).strip(),
+            ctx.db.upsert_students([(_sid(r["Student ID"]), str(r["Name"]).strip(),
                                      r.get("Batch") or "Unassigned", str(r.get("Email") or "").strip().lower())
                                     for r in added], cohort=ctx.cohort, by=_who())
         if deleted:
